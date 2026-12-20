@@ -23,19 +23,18 @@ It is a Go rewrite of [monbooru-image-converter](https://github.com/GideonLovecr
 
 - A Monbooru build with **plugin contract 2** (the `dev` branch / upcoming release). Contract 1 builds will not load this plugin.
 - For **JPEG XL** and **AVIF** conversions, the reference command-line tools:
-  - `cjxl`, `djxl`, `jxlinfo` (reference libjxl, e.g. from [XL Converter](https://github.com/xRyul/XL-Converter)'s `_internal/bin/win/libjxl-d` and `libjxl` folders),
-  - `avifenc`, `avifdec` (libavif, e.g. XL Converter's `_internal/bin/win/libavif`).
+  - `cjxl`, `djxl`, `jxlinfo` (reference libjxl),
+  - `avifenc`, `avifdec` (libavif).
 - PNG/JPEG/WebP conversions need no external tools.
 
-> **Note on `cjxl`:** some XL Converter installs ship a `libjxl/cjxl.exe` that is actually `jixel-cli` (no declared license). The plugin validates every tool with `-V` and rejects anything that does not identify as reference JPEG XL. It prefers `libjxl-d/cjxl.exe` or `libjxl/cjxl.exe_bak`.
+> **Note on `cjxl`:** The plugin validates `cjxl` and `djxl` with `-V` and requires reference libjxl builds (rejecting non-reference wrappers such as `jixel-cli`).
 
 ### Tool discovery order
 
-1. `MONBOORU_CONVERTER_TOOLS` environment variable (a folder holding `libjxl/`, `libjxl-d/`, `libavif/` or the binaries themselves).
+1. `MONBOORU_CONVERTER_TOOLS` environment variable (a folder holding `libjxl/`, `libavif/` or the binaries themselves).
 2. The **Encoder tools folder** plugin setting (`tools_dir`).
 3. `<plugin data dir>/bin`.
-4. XL Converter's default install folders (`C:\Program Files (x86)\XL Converter\_internal\bin\win` and `C:\Program Files\XL Converter\_internal\bin\win`).
-5. `PATH`.
+4. `PATH`.
 
 If JXL/AVIF tools are missing, PNG/JPEG/WebP still work; the footer status says which toolchain is missing.
 
@@ -65,7 +64,7 @@ The plugin is written in Go with `CGO_ENABLED=0` and Go 1.27.5 (no newer than Mo
 | `quality` | int 1–100 | `90` | Quality used by quick/batch buttons and preselected in the Convert box. |
 | `skip_same` | bool | `true` | Skip an image already in the target format when no resize is requested. |
 | `allow_recipe_loss` | bool | `false` | Let quick/batch buttons convert even when Monbooru would stop seeing stored SD/ComfyUI prompts. |
-| `tools_dir` | text | empty | Folder holding `libjxl/`, `libjxl-d/` and/or `libavif/` (optional). |
+| `tools_dir` | text | empty | Folder holding `libjxl/` and/or `libavif/` (optional). |
 
 ## Convert box
 
