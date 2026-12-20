@@ -44,7 +44,7 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 	}
 	quality := req.Quality
 	if quality == 0 {
-		quality = 90
+		quality = defaultConfig().Quality
 	}
 	quality = clampQuality(quality)
 
@@ -97,12 +97,11 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 		}, nil
 	}
 
-	// jxlAnimated answers "not animated" without jxlinfo, which is not good
-	// enough: an animation would be cut to one frame.
-	if srcFmt == FormatJXL && c.Tools.JXLInfo == "" {
-		return ConvertResult{}, errors.New("JPEG XL images need jxlinfo to check for animations; set the tools folder in the plugin settings")
+	animated, err := IsAnimated(ctx, srcFmt, data, c.Tools, c.TempDir)
+	if err != nil {
+		return ConvertResult{}, err
 	}
-	if IsAnimated(ctx, srcFmt, data, c.Tools) {
+	if animated {
 		return ConvertResult{}, errors.New("animated images are not supported")
 	}
 
@@ -222,7 +221,7 @@ func (c *Converter) replaceFile(ctx context.Context, gallery string, id int64, s
 		return err
 	}
 	var answer struct {
-		Replaced    bool     `json:"replaced"`
+		Replaced    *bool    `json:"replaced"`
 		TagWarnings []string `json:"tag_warnings"`
 	}
 	if len(bytes.TrimSpace(raw)) > 0 {
@@ -230,7 +229,9 @@ func (c *Converter) replaceFile(ctx context.Context, gallery string, id int64, s
 			return fmt.Errorf("read Monbooru's replace response: %w", err)
 		}
 	}
-	if !answer.Replaced {
+	// An empty/204 response or one without the field is treated as success;
+	// Monbooru answers replaced=false only when the bytes were already equal.
+	if answer.Replaced != nil && !*answer.Replaced {
 		*warnings = append(*warnings, "Monbooru reported the file was unchanged")
 	}
 	if len(answer.TagWarnings) > 0 {
@@ -246,12 +247,12 @@ func (c *Converter) decodeExternal(ctx context.Context, format Format, data []by
 	switch format {
 	case FormatJXL:
 		if c.Tools.DJXL == "" {
-			return nil, nil, errors.New("JPEG XL images need djxl; set the tools folder in the plugin settings")
+			return nil, nil, errors.New("JPEG XL images need djxl; put it in the plugin folder or set the tools folder in the plugin settings")
 		}
 		exe, inName = c.Tools.DJXL, "in.jxl"
 	case FormatAVIF:
 		if c.Tools.AVIFDec == "" {
-			return nil, nil, errors.New("AVIF images need avifdec; set the tools folder in the plugin settings")
+			return nil, nil, errors.New("AVIF images need avifdec; put it in the plugin folder or set the tools folder in the plugin settings")
 		}
 		exe, inName = c.Tools.AVIFDec, "in.avif"
 	default:
@@ -315,7 +316,7 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 		exe, outName, jxlKind = path, "out.jxl", kind
 	case FormatAVIF:
 		if c.Tools.AVIFEnc == "" {
-			return nil, errors.New("AVIF encoding needs avifenc; set the tools folder in the plugin settings")
+			return nil, errors.New("AVIF encoding needs avifenc; put it in the plugin folder or set the tools folder in the plugin settings")
 		}
 		exe, outName = c.Tools.AVIFEnc, "out.avif"
 	default:
@@ -441,10 +442,10 @@ func avifArgs(inPath, outPath string, quality int, exifPath, xmpPath, iccPath st
 func jxlEncoderMissingError(enc JXLEncoder) error {
 	switch enc {
 	case JXLEncoderLibJXL:
-		return errors.New("JPEG XL encoding with libjxl needs cjxl; set the tools folder in the plugin settings")
+		return errors.New("JPEG XL encoding with libjxl needs cjxl; put it in the plugin folder or set the tools folder in the plugin settings")
 	case JXLEncoderJixel:
-		return errors.New("JPEG XL encoding with jixel-cli needs jixel-cli; set the tools folder in the plugin settings")
+		return errors.New("JPEG XL encoding with jixel-cli needs jixel-cli; put it in the plugin folder or set the tools folder in the plugin settings")
 	default:
-		return errors.New("JPEG XL encoding needs cjxl or jixel-cli; set the tools folder in the plugin settings")
+		return errors.New("JPEG XL encoding needs cjxl or jixel-cli; put one in the plugin folder or set the tools folder in the plugin settings")
 	}
 }

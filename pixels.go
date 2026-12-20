@@ -11,6 +11,7 @@ import (
 
 	"github.com/gen2brain/webp"
 	xdraw "golang.org/x/image/draw"
+	xwebp "golang.org/x/image/webp"
 )
 
 // DecodePixels decodes the still pixels of PNG, JPEG or WebP. JPEG XL and AVIF
@@ -31,7 +32,9 @@ func DecodePixels(format Format, data []byte) (image.Image, error) {
 		return img, nil
 	case FormatWebP:
 		// Orientation is applied explicitly through OrientImage.
-		img, err := webp.Decode(bytes.NewReader(data))
+		// x/image/webp decodes VP8L (lossless) exactly; gen2brain/webp is
+		// used for encoding.
+		img, err := xwebp.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, fmt.Errorf("decode WebP: %w", err)
 		}

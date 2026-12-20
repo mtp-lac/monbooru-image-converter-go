@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 )
@@ -162,19 +164,22 @@ func isAVIFMagic(data []byte) bool {
 }
 
 // IsAnimated reports whether the encoded image is an animation. Only PNG, WebP,
-// AVIF and (when jxlinfo is available) JPEG XL can be animated.
-func IsAnimated(ctx context.Context, format Format, data []byte, tools Toolchain) bool {
+// AVIF and JPEG XL can be animated. JPEG XL needs jxlinfo; a missing tool or a
+// failed inspection is an error rather than "not animated", so an animation is
+// never cut to a single frame. tempDir holds the temporary JXL passed to
+// jxlinfo ("" means os.TempDir).
+func IsAnimated(ctx context.Context, format Format, data []byte, tools Toolchain, tempDir string) (bool, error) {
 	switch format {
 	case FormatPNG:
-		return pngAnimated(data)
+		return pngAnimated(data), nil
 	case FormatWebP:
-		return webpAnimated(data)
+		return webpAnimated(data), nil
 	case FormatAVIF:
-		return avifAnimated(data)
+		return avifAnimated(data), nil
 	case FormatJXL:
-		return jxlAnimated(ctx, data, tools)
+		return jxlAnimated(ctx, data, tools, tempDir)
 	default:
-		return false
+		return false, nil
 	}
 }
 
@@ -270,26 +275,32 @@ func avifAnimated(data []byte) bool {
 	return false
 }
 
-func jxlAnimated(ctx context.Context, data []byte, tools Toolchain) bool {
+func jxlAnimated(ctx context.Context, data []byte, tools Toolchain, tempDir string) (bool, error) {
 	if tools.JXLInfo == "" {
-		return false
+		return false, errors.New("JPEG XL images need jxlinfo to check for animations; put it in the plugin folder or set the tools folder in the plugin settings")
 	}
-	f, err := os.CreateTemp("", "monbooru-jxlinfo-*.jxl")
+	f, err := os.CreateTemp(tempDir, "monbooru-jxlinfo-*.jxl")
 	if err != nil {
-		return false
+		return false, fmt.Errorf("check JPEG XL animation: %w", err)
 	}
 	path := f.Name()
 	defer func() { _ = os.Remove(path) }()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return false
+		return false, fmt.Errorf("check JPEG XL animation: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		return false
+		return false, fmt.Errorf("check JPEG XL animation: %w", err)
 	}
 	out, err := RunTool(ctx, tools.JXLInfo, path)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("check JPEG XL animation: %w", err)
 	}
-	return bytes.Contains(out, []byte("Have animation: 1"))
+	if bytes.Contains(out, []byte("Have animation: 1")) {
+		return true, nil
+	}
+	if bytes.Contains(bytes.ToLower(out), []byte("jpeg xl")) {
+		return false, nil
+	}
+	return false, errors.New("jxlinfo did not report a JPEG XL image")
 }

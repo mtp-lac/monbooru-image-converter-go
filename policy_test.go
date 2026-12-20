@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -90,9 +91,8 @@ func TestConfigFromSettingsMaxMegapixels(t *testing.T) {
 		{"zero turns the limit off", monplug.Settings{"max_megapixels": float64(0)}, 0},
 		{"one megapixel", monplug.Settings{"max_megapixels": float64(1)}, 1},
 		{"setting range maximum", monplug.Settings{"max_megapixels": float64(100000)}, 100000},
-		{"largest honoured value", monplug.Settings{"max_megapixels": float64(1000000)}, 1000000},
 		{"negative keeps the default", monplug.Settings{"max_megapixels": float64(-1)}, 100},
-		{"above the honoured range keeps the default", monplug.Settings{"max_megapixels": float64(1000001)}, 100},
+		{"above the honoured range keeps the default", monplug.Settings{"max_megapixels": float64(100001)}, 100},
 		{"fraction keeps the default", monplug.Settings{"max_megapixels": 12.5}, 100},
 		{"text keeps the default", monplug.Settings{"max_megapixels": "50"}, 100},
 		{"bool keeps the default", monplug.Settings{"max_megapixels": true}, 100},
@@ -123,6 +123,11 @@ func TestConfigFromSettingsInvalidValues(t *testing.T) {
 	if cfg.SkipSame {
 		t.Error("explicit skip_same=false was not honoured")
 	}
+	// A null value (unset setting) must not flip a default-true boolean.
+	cfg = ConfigFromSettings(monplug.Settings{"skip_same": nil})
+	if !cfg.SkipSame {
+		t.Error("skip_same=null flipped SkipSame to false")
+	}
 }
 
 func TestParseFormDefaults(t *testing.T) {
@@ -148,6 +153,14 @@ func TestParseFormDefaults(t *testing.T) {
 	}
 	if !req.SkipSame {
 		t.Error("SkipSame = false, want cfg.SkipSame")
+	}
+	// A null ratio (unset field) must keep the default true.
+	req, err = ParseForm(monplug.Settings{"ratio": nil}, cfg)
+	if err != nil {
+		t.Fatalf("ParseForm(ratio=null): %v", err)
+	}
+	if !req.LockRatio {
+		t.Error("ratio=null flipped LockRatio to false")
 	}
 }
 
@@ -367,7 +380,7 @@ func TestTargetSize(t *testing.T) {
 }
 
 func TestShouldRunSync(t *testing.T) {
-	small := ImageInfo{Width: 1000, Height: 800}
+	small := ImageInfo{FileType: "png", Width: 1000, Height: 800}
 	req := ConvertRequest{Target: FormatWebP}
 
 	cases := []struct {
@@ -381,14 +394,18 @@ func TestShouldRunSync(t *testing.T) {
 		{"jpeg in-process", small, ConvertRequest{Target: FormatJPEG}, true},
 		{"jxl external", small, ConvertRequest{Target: FormatJXL}, false},
 		{"avif external", small, ConvertRequest{Target: FormatAVIF}, false},
+		{"jxl source background", ImageInfo{FileType: "jxl", Width: 100, Height: 100}, req, false},
+		{"avif source background", ImageInfo{FileType: "avif", Width: 100, Height: 100}, req, false},
+		{"unknown source type background", ImageInfo{Width: 100, Height: 100}, req, false},
+		{"unsupported source type background", ImageInfo{FileType: "gif", Width: 100, Height: 100}, req, false},
 		{"unknown format", small, ConvertRequest{Target: Format("bmp")}, false},
-		{"large source", ImageInfo{Width: 2000, Height: 2000}, req, false},
+		{"large source", ImageInfo{FileType: "png", Width: 2000, Height: 2000}, req, false},
 		{"large requested output", small, ConvertRequest{Target: FormatWebP, Width: 2000, Height: 2000, LockRatio: true}, false},
-		{"shrink large source still background", ImageInfo{Width: 4000, Height: 2000}, ConvertRequest{Target: FormatWebP, Width: 1000, Height: 500, LockRatio: true}, false},
-		{"unknown width", ImageInfo{Width: 0, Height: 800}, req, false},
-		{"unknown height", ImageInfo{Width: 800, Height: 0}, req, false},
-		{"negative dims", ImageInfo{Width: -10, Height: -10}, req, false},
-		{"exactly two megapixels", ImageInfo{Width: 2000, Height: 1000}, req, true},
+		{"shrink large source still background", ImageInfo{FileType: "png", Width: 4000, Height: 2000}, ConvertRequest{Target: FormatWebP, Width: 1000, Height: 500, LockRatio: true}, false},
+		{"unknown width", ImageInfo{FileType: "png", Width: 0, Height: 800}, req, false},
+		{"unknown height", ImageInfo{FileType: "png", Width: 800, Height: 0}, req, false},
+		{"negative dims", ImageInfo{FileType: "png", Width: -10, Height: -10}, req, false},
+		{"exactly two megapixels", ImageInfo{FileType: "png", Width: 2000, Height: 1000}, req, true},
 		{"resize down small source", small, ConvertRequest{Target: FormatWebP, Width: 500, Height: 400, LockRatio: true}, true},
 	}
 	for _, tc := range cases {
@@ -425,5 +442,206 @@ func TestParseFormErrorMessage(t *testing.T) {
 	}
 	if want := "width must be 0-65535"; !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %v, want containing %q", err, want)
+	}
+}
+
+func TestParseSourceType(t *testing.T) {
+	cases := []struct {
+		in        string
+		wantA1111 bool
+		wantComfy bool
+	}{
+		{"", false, false},
+		{"none", false, false},
+		{"a1111", true, false},
+		{"comfyui", false, true},
+		{"a1111,comfyui", true, true},
+		{"comfyui,a1111", true, true},
+		{" a1111 , ComfyUI ", true, true},
+		{"A1111,COMFYUI", true, true},
+		{"a1111,,", true, false},
+		{"comfyui,comfyui", false, true},
+		{"a1112,comfy", false, false},
+	}
+	for _, tc := range cases {
+		hasA1111, hasComfy := ParseSourceType(tc.in)
+		if hasA1111 != tc.wantA1111 || hasComfy != tc.wantComfy {
+			t.Errorf("ParseSourceType(%q) = (%v, %v), want (%v, %v)", tc.in, hasA1111, hasComfy, tc.wantA1111, tc.wantComfy)
+		}
+	}
+}
+
+func TestCheckPixelLimit(t *testing.T) {
+	cases := []struct {
+		name        string
+		w, h, maxMP int
+		wantPixels  int64
+		wantOK      bool
+	}{
+		{"no limit", 20000, 20000, 0, 400_000_000, true},
+		{"negative limit is no limit", 20000, 20000, -5, 400_000_000, true},
+		{"unknown width", 0, 800, 100, 0, true},
+		{"unknown height", 800, 0, 100, 0, true},
+		{"negative dimensions", -5, -5, 1, 0, true},
+		{"exactly at the limit", 1000, 1000, 1, 1_000_000, true},
+		{"one pixel over", 1001, 1000, 1, 1_001_000, false},
+		{"small image", 1920, 1080, 100, 2_073_600, true},
+		{"over the default limit", 12000, 12000, 100, 144_000_000, false},
+		{"product beyond 32 bits", 100000, 100000, 10000, 10_000_000_000, true},
+		{"product beyond 32 bits over", 100000, 100000, 9999, 10_000_000_000, false},
+		{"limit beyond 32 bits", 65535, 65535, 4000, 4_294_836_225, false},
+		{"overflowing product", 1 << 40, 1 << 30, 1, math.MaxInt64, false},
+		{"overflowing product no limit", 1 << 40, 1 << 30, 0, math.MaxInt64, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			px, ok := CheckPixelLimit(tc.w, tc.h, tc.maxMP)
+			if px != tc.wantPixels || ok != tc.wantOK {
+				t.Fatalf("CheckPixelLimit(%d,%d,%d) = (%d,%v), want (%d,%v)", tc.w, tc.h, tc.maxMP, px, ok, tc.wantPixels, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestPixelLimitMessage(t *testing.T) {
+	cases := []struct {
+		what  string
+		w, h  int
+		maxMP int
+		want  string
+	}{
+		{"source", 12000, 12000, 100, "source is 144.0 MP, above the 100 MP limit"},
+		{"output", 2000, 1500, 1, "output is 3.0 MP, above the 1 MP limit"},
+		{"source", 100000, 100000, 10000, "source is 10000.0 MP, above the 10000 MP limit"},
+	}
+	for _, tc := range cases {
+		if got := PixelLimitMessage(tc.what, tc.w, tc.h, tc.maxMP); got != tc.want {
+			t.Errorf("PixelLimitMessage(%q,%d,%d,%d) = %q, want %q", tc.what, tc.w, tc.h, tc.maxMP, got, tc.want)
+		}
+	}
+}
+
+func TestPlanConversion(t *testing.T) {
+	png := func(w, h int) ImageInfo { return ImageInfo{FileType: "png", Width: w, Height: h} }
+	cases := []struct {
+		name     string
+		info     ImageInfo
+		req      ConvertRequest
+		maxMP    int
+		wantSkip string
+		wantErr  string
+	}{
+		{"unknown target", png(10, 10), ConvertRequest{Target: "bmp"}, 100, "", `unsupported target format "bmp"`},
+		{"plain conversion", png(1000, 1000), ConvertRequest{Target: FormatJXL}, 100, "", ""},
+		{"recipe loss is skipped", ImageInfo{FileType: "png", Width: 10, Height: 10, SourceType: "a1111"}, ConvertRequest{Target: FormatJXL}, 100, PolicySkipMessage("a1111", FormatJXL), ""},
+		{"recipe loss allowed", ImageInfo{FileType: "png", Width: 10, Height: 10, SourceType: "a1111"}, ConvertRequest{Target: FormatJXL, AllowRecipeLoss: true}, 100, "", ""},
+		{"same format is skipped", png(10, 10), ConvertRequest{Target: FormatPNG, SkipSame: true}, 100, "Already PNG.", ""},
+		{"same format with resize", png(10, 10), ConvertRequest{Target: FormatPNG, SkipSame: true, Width: 5}, 100, "", ""},
+		{"same format without skip_same", png(10, 10), ConvertRequest{Target: FormatPNG}, 100, "", ""},
+		{"different format is not skipped", ImageInfo{FileType: "jpeg", Width: 10, Height: 10}, ConvertRequest{Target: FormatPNG, SkipSame: true}, 100, "", ""},
+		{"unsupported source type", ImageInfo{FileType: "gif", Width: 10, Height: 10}, ConvertRequest{Target: FormatPNG}, 100, "", "unsupported image format"},
+		{"unsupported source type with spaces", ImageInfo{FileType: " mp4 ", Width: 10, Height: 10}, ConvertRequest{Target: FormatPNG}, 100, "", "unsupported image format"},
+		{"unknown source type waits for the bytes", ImageInfo{Width: 10, Height: 10}, ConvertRequest{Target: FormatPNG}, 100, "", ""},
+		{"source over the limit", png(20000, 20000), ConvertRequest{Target: FormatWebP}, 100, "source is 400.0 MP, above the 100 MP limit", ""},
+		{"output over the limit", png(1000, 1000), ConvertRequest{Target: FormatWebP, Width: 20000, Height: 20000}, 100, "output is 400.0 MP, above the 100 MP limit", ""},
+		{"output over the limit with ratio lock", png(1000, 1000), ConvertRequest{Target: FormatWebP, Width: 20000, LockRatio: true}, 100, "output is 400.0 MP, above the 100 MP limit", ""},
+		{"output within the limit", png(1000, 1000), ConvertRequest{Target: FormatWebP, Width: 500, LockRatio: true}, 100, "", ""},
+		{"unknown dimensions pass", ImageInfo{FileType: "png"}, ConvertRequest{Target: FormatWebP}, 100, "", ""},
+		{"unknown dimensions with a huge output", ImageInfo{FileType: "png"}, ConvertRequest{Target: FormatWebP, Width: 20000, Height: 20000}, 100, "output is 400.0 MP, above the 100 MP limit", ""},
+		{"no limit", png(50000, 50000), ConvertRequest{Target: FormatWebP}, 0, "", ""},
+		{"recipe loss comes before same format", ImageInfo{FileType: "jxl", Width: 10, Height: 10, SourceType: "a1111"}, ConvertRequest{Target: FormatJXL, SkipSame: true}, 100, PolicySkipMessage("a1111", FormatJXL), ""},
+		{"unsupported source type comes before the pixel limit", ImageInfo{FileType: "gif", Width: 20000, Height: 20000}, ConvertRequest{Target: FormatPNG}, 100, "", "unsupported image format"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			skip, err := PlanConversion(tc.info, tc.req, tc.maxMP)
+			if skip != tc.wantSkip {
+				t.Errorf("skipReason = %q, want %q", skip, tc.wantSkip)
+			}
+			gotErr := ""
+			if err != nil {
+				gotErr = err.Error()
+			}
+			if gotErr != tc.wantErr {
+				t.Errorf("err = %q, want %q", gotErr, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestPreflightReply(t *testing.T) {
+	info := ImageInfo{FileType: "png", Width: 10, Height: 10}
+	if reply, stop := preflightReply(info, ConvertRequest{Target: FormatWebP}, 100); stop || reply != (monplug.Reply{}) {
+		t.Errorf("allowed conversion: stop=%v reply=%+v, want no reply", stop, reply)
+	}
+	if reply, stop := preflightReply(info, ConvertRequest{Target: FormatPNG, SkipSame: true}, 100); !stop || !reply.Warn || reply.Message != "Already PNG." {
+		t.Errorf("same format: stop=%v reply=%+v, want warn Already PNG.", stop, reply)
+	}
+	if reply, stop := preflightReply(ImageInfo{FileType: "gif"}, ConvertRequest{Target: FormatPNG}, 100); !stop || !reply.Warn || reply.Message != "unsupported image format" {
+		t.Errorf("unsupported type: stop=%v reply=%+v", stop, reply)
+	}
+	if reply, stop := preflightReply(ImageInfo{FileType: "png", Width: 20000, Height: 20000}, ConvertRequest{Target: FormatWebP}, 100); !stop || !reply.Warn || reply.Message != "source is 400.0 MP, above the 100 MP limit" {
+		t.Errorf("pixel limit: stop=%v reply=%+v", stop, reply)
+	}
+	if reply, stop := preflightReply(ImageInfo{FileType: "png", Width: 10, Height: 10, SourceType: "comfyui"}, ConvertRequest{Target: FormatJXL}, 100); !stop || !reply.Warn || !strings.Contains(reply.Message, "would drop") {
+		t.Errorf("recipe loss: stop=%v reply=%+v", stop, reply)
+	}
+}
+
+func TestTaskSummary(t *testing.T) {
+	cases := []struct {
+		name                           string
+		converted, skipped, failed     int
+		label                          string
+		cancelled                      bool
+		firstErr, firstSkip, firstWarn string
+		want                           string
+	}{
+		{"counts only", 2, 0, 0, "WebP", false, "", "", "", "converted 2, skipped 0, failed 0 to WebP"},
+		{"error wins", 1, 1, 1, "JPEG XL", false, "#3: boom", "#2: skipped", "#1: warn", "converted 1, skipped 1, failed 1 to JPEG XL; #3: boom"},
+		{"skip fallback", 0, 2, 0, "AVIF", false, "", "#1: Already AVIF.", "#1: warn", "converted 0, skipped 2, failed 0 to AVIF; #1: Already AVIF."},
+		{"warning fallback", 1, 0, 0, "PNG", false, "", "", "#1: extra PNG text chunks are kept only in PNG", "converted 1, skipped 0, failed 0 to PNG; #1: extra PNG text chunks are kept only in PNG"},
+		{"cancelled", 1, 0, 0, "WebP", true, "", "", "", "cancelled: converted 1, skipped 0, failed 0 to WebP"},
+		{"cancelled with error", 0, 0, 1, "WebP", true, "#1: boom", "", "", "cancelled: converted 0, skipped 0, failed 1 to WebP; #1: boom"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := taskSummary(tc.converted, tc.skipped, tc.failed, tc.label, tc.cancelled, tc.firstErr, tc.firstSkip, tc.firstWarn)
+			if got != tc.want {
+				t.Errorf("taskSummary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	long := taskSummary(0, 0, 1, "WebP", false, strings.Repeat("x", 300), "", "")
+	if n := utf8.RuneCountInString(long); n > 200 {
+		t.Errorf("long summary is %d runes, want <= 200", n)
+	}
+}
+
+func TestToolsSummary(t *testing.T) {
+	ref := Toolchain{CJXL: "cjxl", Jixel: "jixel", DJXL: "djxl", JXLInfo: "jxlinfo", AVIFEnc: "avifenc", AVIFDec: "avifdec"}
+	cases := []struct {
+		name string
+		tc   Toolchain
+		enc  JXLEncoder
+		want string
+	}{
+		{"both auto", ref, JXLEncoderAuto, "JXL (libjxl) ready, AVIF ready"},
+		{"both libjxl", ref, JXLEncoderLibJXL, "JXL (libjxl) ready, AVIF ready"},
+		{"both jixel", ref, JXLEncoderJixel, "JXL (jixel-cli) ready, AVIF ready"},
+		{"jixel only auto", Toolchain{Jixel: "jixel", DJXL: "djxl", JXLInfo: "jxlinfo"}, JXLEncoderAuto, "JXL (jixel-cli) ready, AVIF missing"},
+		{"jixel only libjxl", Toolchain{Jixel: "jixel", DJXL: "djxl", JXLInfo: "jxlinfo"}, JXLEncoderLibJXL, "JXL (libjxl) missing, AVIF missing"},
+		{"encoder without djxl", Toolchain{CJXL: "cjxl", AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, "JXL (libjxl) encoder ready, djxl missing, AVIF ready"},
+		{"encoder without jxlinfo", Toolchain{CJXL: "cjxl", DJXL: "djxl", AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, "JXL (libjxl) encoder ready, jxlinfo missing, AVIF ready"},
+		{"nothing auto", Toolchain{}, JXLEncoderAuto, "missing (PNG/JPEG/WebP only)"},
+		{"nothing libjxl", Toolchain{}, JXLEncoderLibJXL, "JXL (libjxl) missing, AVIF missing"},
+		{"avif only auto", Toolchain{AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, "JXL missing, AVIF ready"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := toolsSummary(tc.tc, tc.enc); got != tc.want {
+				t.Errorf("toolsSummary = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

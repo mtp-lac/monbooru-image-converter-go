@@ -60,7 +60,10 @@ func (p *plugin) status() (string, string) {
 
 func jxlMissingStatus(tc Toolchain, enc JXLEncoder) string {
 	if path, _ := tc.JXLEncoderPath(enc); path != "" {
-		return "JXL decoder (djxl) missing"
+		if tc.DJXL == "" {
+			return "JXL decoder (djxl) missing"
+		}
+		return "JXL inspector (jxlinfo) missing"
 	}
 	if enc == JXLEncoderAuto {
 		return "JXL tools missing"
@@ -122,15 +125,17 @@ func sourceTypeLabel(sourceType string) string {
 func toolsSummary(tc Toolchain, enc JXLEncoder) string {
 	path, kind := tc.JXLEncoderPath(enc)
 	hasEncoder := path != ""
-	jxlReady := hasEncoder && tc.DJXL != ""
+	jxlReady := hasEncoder && tc.DJXL != "" && tc.JXLInfo != ""
 	avifReady := tc.HasAVIF()
 
 	var jxl string
 	switch {
 	case jxlReady:
 		jxl = "JXL (" + kind.Label() + ") ready"
-	case hasEncoder:
+	case hasEncoder && tc.DJXL == "":
 		jxl = "JXL (" + kind.Label() + ") encoder ready, djxl missing"
+	case hasEncoder:
+		jxl = "JXL (" + kind.Label() + ") encoder ready, jxlinfo missing"
 	case enc != JXLEncoderAuto:
 		jxl = "JXL (" + enc.Label() + ") missing"
 	default:

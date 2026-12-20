@@ -143,10 +143,11 @@ type Toolchain struct {
 // encoder selection.
 func (t Toolchain) HasJXL() bool { return t.HasJXLFor(JXLEncoderAuto) }
 
-// HasJXLFor reports whether JPEG XL encode and decode are available for enc.
+// HasJXLFor reports whether JPEG XL encode, decode and animation inspection
+// are available for enc. jxlinfo is required for JXL inputs (animation check).
 func (t Toolchain) HasJXLFor(enc JXLEncoder) bool {
 	path, _ := t.JXLEncoderPath(enc)
-	return path != "" && t.DJXL != ""
+	return path != "" && t.DJXL != "" && t.JXLInfo != ""
 }
 
 // JXLEncoderPath resolves the encoder binary for enc and which kind it is. It

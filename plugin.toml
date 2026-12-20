@@ -1,5 +1,5 @@
 contract        = 2
-version         = "1.0.0"
+version         = "1.1.0"
 description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata."
 command         = "./image-converter-go"
 command_windows = "./image-converter-go.exe"
@@ -121,8 +121,8 @@ default = true
 
 [settings.allow_recipe_loss]
 type    = "bool"
-label   = "Allow recipe loss (batch)"
-hint    = "Let batch buttons drop SD/ComfyUI prompts that Monbooru cannot read back."
+label   = "Allow recipe loss (quick/batch)"
+hint    = "Let quick/batch buttons drop SD/ComfyUI prompts that Monbooru cannot read back."
 default = false
 
 [settings.jxl_encoder]
@@ -132,8 +132,16 @@ hint    = "auto prefers reference libjxl (cjxl) and falls back to jixel-cli. Dec
 default = "auto"
 choices = ["auto", "libjxl", "jixel"]
 
+[settings.max_megapixels]
+type    = "int"
+label   = "Max megapixels"
+hint    = "Refuse images whose source or output exceeds this many megapixels (0 = no limit)."
+default = 100
+min     = 0
+max     = 100000
+
 [settings.tools_dir]
 type    = "text"
 label   = "Encoder tools folder"
-hint    = "Folder holding libjxl/ and libavif/ (optional). Empty checks the plugin data folder and PATH."
+hint    = "Optional folder with the encoders (cjxl or jixel-cli, djxl, jxlinfo, avifenc, avifdec, or libjxl/ and libavif/ subfolders). Empty uses the plugin's own folder and its bin/ subfolder, then PATH."
 default = ""

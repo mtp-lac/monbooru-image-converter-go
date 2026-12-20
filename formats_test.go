@@ -159,35 +159,37 @@ func TestFormatsIsAnimated(t *testing.T) {
 	jpeg := []byte{0xff, 0xd8, 0xff, 0xe0}
 
 	cases := []struct {
-		name   string
-		format Format
-		data   []byte
-		want   bool
+		name    string
+		format  Format
+		data    []byte
+		want    bool
+		wantErr bool
 	}{
-		{"png static", FormatPNG, pngStatic, false},
-		{"png apng", FormatPNG, pngAnimated, true},
-		{"png truncated", FormatPNG, pngAnimated[:14], false},
-		{"webp static", FormatWebP, webpStatic, false},
-		{"webp anim chunk", FormatWebP, webpAnimChunk, true},
-		{"webp anmf chunk", FormatWebP, webpAnmfChunk, true},
-		{"webp anim flag", FormatWebP, webpAnimFlag, true},
-		{"avif static", FormatAVIF, avifStatic, false},
-		{"avif avis", FormatAVIF, avifAnim, true},
-		{"avif moov", FormatAVIF, avifMoov, true},
-		{"jpeg", FormatJPEG, jpeg, false},
-		{"jxl without jxlinfo", FormatJXL, []byte{0xff, 0x0a, 0x00, 0x00}, false},
-		{"unknown", Format("gif"), []byte("GIF89a"), false},
+		{"png static", FormatPNG, pngStatic, false, false},
+		{"png apng", FormatPNG, pngAnimated, true, false},
+		{"png truncated", FormatPNG, pngAnimated[:14], false, false},
+		{"webp static", FormatWebP, webpStatic, false, false},
+		{"webp anim chunk", FormatWebP, webpAnimChunk, true, false},
+		{"webp anmf chunk", FormatWebP, webpAnmfChunk, true, false},
+		{"webp anim flag", FormatWebP, webpAnimFlag, true, false},
+		{"avif static", FormatAVIF, avifStatic, false, false},
+		{"avif avis", FormatAVIF, avifAnim, true, false},
+		{"avif moov", FormatAVIF, avifMoov, true, false},
+		{"jpeg", FormatJPEG, jpeg, false, false},
+		{"jxl without jxlinfo", FormatJXL, []byte{0xff, 0x0a, 0x00, 0x00}, false, true},
+		{"unknown", Format("gif"), []byte("GIF89a"), false, false},
 	}
 	for _, tc := range cases {
-		if got := IsAnimated(ctx, tc.format, tc.data, noTools); got != tc.want {
-			t.Errorf("%s: IsAnimated = %v, want %v", tc.name, got, tc.want)
+		got, err := IsAnimated(ctx, tc.format, tc.data, noTools, "")
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("%s: IsAnimated = (%v, %v), want (%v, err=%v)", tc.name, got, err, tc.want, tc.wantErr)
 		}
 	}
 
 	// Bounds safety: no panics on truncated inputs.
 	for _, data := range [][]byte{nil, {}, {0x89}, pngAnimated[:20], formatsWebPBytes(formatsWebPChunk("ANIM", nil))[:13], avifAnim[:10]} {
 		for _, f := range []Format{FormatPNG, FormatJPEG, FormatWebP, FormatJXL, FormatAVIF} {
-			_ = IsAnimated(ctx, f, data, noTools)
+			_, _ = IsAnimated(ctx, f, data, noTools, "")
 		}
 	}
 }

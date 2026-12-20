@@ -27,15 +27,17 @@ const (
 // errConversionTimeout marks a conversion that ran past conversionTimeout.
 var errConversionTimeout = fmt.Errorf("timed out after %dm", int(conversionTimeout/time.Minute))
 
+// runtimeState is replaced atomically as a whole, so a reader never sees a
+// config from one settings save with a toolchain scanned for another.
+type runtimeState struct {
+	cfg Config
+	tc  Toolchain
+}
+
 type plugin struct {
 	*monplug.Plugin
-	cfg     atomic.Pointer[Config]
-	tc      atomic.Pointer[Toolchain]
+	state   atomic.Pointer[runtimeState]
 	toolsMu sync.Mutex
-	// toolsDir and toolsAt are the folder and time of the last scan; guarded
-	// by toolsMu.
-	toolsDir string
-	toolsAt  time.Time
 }
 
 func main() {
@@ -48,10 +50,8 @@ func main() {
 func newPlugin() *plugin {
 	base := monplug.New()
 	p := &plugin{Plugin: base}
-	defCfg := defaultConfig()
-	defTC := Toolchain{}
-	p.cfg.Store(&defCfg)
-	p.tc.Store(&defTC)
+	init := runtimeState{cfg: defaultConfig()}
+	p.state.Store(&init)
 
 	base.OnSettings = p.applySettings
 	base.Panel("/panel/{gallery}/{image_id}", p.panel)
@@ -60,70 +60,90 @@ func newPlugin() *plugin {
 	for _, target := range []Format{FormatWebP, FormatJPEG, FormatPNG, FormatJXL, FormatAVIF} {
 		base.Relay("/convert/"+string(target), p.quickHandler(target))
 	}
+	base.Go(p.watchTools)
 	return p
 }
 
+// applySettings stores the new config together with a toolchain scanned for
+// its tools_dir. Concurrent saves are serialised, so the last save leaves a
+// matching config and toolchain.
 func (p *plugin) applySettings(s monplug.Settings) {
 	cfg := ConfigFromSettings(s)
-	p.cfg.Store(&cfg)
-	p.refreshTools(cfg.ToolsDir)
+	p.toolsMu.Lock()
+	defer p.toolsMu.Unlock()
+	tc := DiscoverTools(cfg.ToolsDir)
+	p.state.Store(&runtimeState{cfg: cfg, tc: tc})
 }
 
 func (p *plugin) config() Config {
-	return *p.cfg.Load()
+	if st := p.state.Load(); st != nil {
+		return st.cfg
+	}
+	return defaultConfig()
 }
 
-// tools returns the cached toolchain. When it is incomplete (a tool the plugin
-// needs is missing, for example because it was installed after the last scan)
-// and the last scan is older than toolsRescanInterval, it scans again: tools
-// put in the folder while the plugin runs are found without a restart. Scans
-// are serialised by toolsMu; refreshTools must not be called while it is held.
+// tools returns the cached toolchain. It never scans on a request path: a
+// settings save scans synchronously, and watchTools rescans an incomplete
+// toolchain in the background every toolsRescanInterval.
 func (p *plugin) tools() Toolchain {
-	if tc := p.tc.Load(); tc != nil && !toolsIncomplete(*tc, p.config().JXLEncoder) {
-		return *tc
+	if st := p.state.Load(); st != nil {
+		return st.tc
 	}
-	p.toolsMu.Lock()
-	defer p.toolsMu.Unlock()
-	// Checked again under the lock: another caller may have just scanned.
-	if tc := p.tc.Load(); tc != nil && time.Since(p.toolsAt) < toolsRescanInterval {
-		return *tc
-	}
-	p.rescanLocked(p.toolsDir)
-	return *p.tc.Load()
+	return Toolchain{}
 }
 
 // toolsIncomplete reports whether tc lacks a tool the plugin needs: a JPEG XL
-// encoder of the selected kind and djxl, jxlinfo, and both AVIF tools.
+// encoder of the selected kind with djxl and jxlinfo, and both AVIF tools.
 func toolsIncomplete(tc Toolchain, enc JXLEncoder) bool {
-	return !tc.HasJXLFor(enc) || !tc.HasAVIF() || tc.JXLInfo == ""
+	return !tc.HasJXLFor(enc) || !tc.HasAVIF()
 }
 
 func (p *plugin) converter() *Converter {
-	cfg := p.config()
+	cfg := defaultConfig()
+	var tc Toolchain
+	if st := p.state.Load(); st != nil {
+		cfg, tc = st.cfg, st.tc
+	}
 	return &Converter{
 		P:             p.Plugin,
-		Tools:         p.tools(),
+		Tools:         tc,
 		JXLEncoder:    cfg.JXLEncoder,
 		MaxMegapixels: cfg.MaxMegapixels,
 		TempDir:       p.DataDir,
 	}
 }
 
-// refreshTools scans for tools again. It runs on every settings save, so tools
-// installed since the last scan are found without a restart.
-func (p *plugin) refreshTools(dir string) {
-	p.toolsMu.Lock()
-	defer p.toolsMu.Unlock()
-	p.rescanLocked(dir)
+// watchTools rescans an incomplete toolchain every toolsRescanInterval, so
+// encoders added to the plugin folder while it runs are picked up without a
+// restart. A complete toolchain costs no probes.
+func (p *plugin) watchTools(ctx context.Context) {
+	ticker := time.NewTicker(toolsRescanInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			p.maybeRescanTools()
+		}
+	}
 }
 
-// rescanLocked discovers the tools for dir and caches them with the time of
-// the scan. The caller holds toolsMu.
-func (p *plugin) rescanLocked(dir string) {
-	p.toolsDir = dir
-	tc := DiscoverTools(dir)
-	p.tc.Store(&tc)
-	p.toolsAt = time.Now()
+// maybeRescanTools scans again when the cached toolchain is incomplete. The
+// caller is the background watcher; tests call it directly.
+func (p *plugin) maybeRescanTools() {
+	st := p.state.Load()
+	if st == nil || !toolsIncomplete(st.tc, st.cfg.JXLEncoder) {
+		return
+	}
+	p.toolsMu.Lock()
+	defer p.toolsMu.Unlock()
+	st = p.state.Load()
+	if st == nil || !toolsIncomplete(st.tc, st.cfg.JXLEncoder) {
+		return
+	}
+	tc := DiscoverTools(st.cfg.ToolsDir)
+	p.state.Store(&runtimeState{cfg: st.cfg, tc: tc})
 }
 
 func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click) (monplug.Reply, error) {

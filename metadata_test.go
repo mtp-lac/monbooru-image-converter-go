@@ -777,6 +777,8 @@ func TestAVIFMetadataNclx(t *testing.T) {
 
 func TestCheckColorPolicy(t *testing.T) {
 	icc := []byte("some-icc")
+	rgbICC := metaTestICC("RGB ")
+	cmykICC := metaTestICC("CMYK")
 	cases := []struct {
 		name       string
 		format     Format
@@ -810,10 +812,24 @@ func TestCheckColorPolicy(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name:   "AVIF non-sRGB with ICC accepted",
+			name:   "AVIF non-sRGB with RGB ICC accepted",
 			format: FormatAVIF,
-			meta:   &Metadata{ICC: icc, CICP: &CICP{Primaries: 9, Transfer: 16}},
+			meta:   &Metadata{ICC: rgbICC, CICP: &CICP{Primaries: 9, Transfer: 16}},
 			wantOK: true,
+		},
+		{
+			name:       "AVIF non-sRGB with CMYK ICC rejected",
+			format:     FormatAVIF,
+			meta:       &Metadata{ICC: cmykICC, CICP: &CICP{Primaries: 9, Transfer: 16}},
+			wantOK:     false,
+			wantReason: "AVIF color tags (primaries 9, transfer 16) are not sRGB and no ICC profile is embedded",
+		},
+		{
+			name:       "AVIF non-sRGB with malformed ICC rejected",
+			format:     FormatAVIF,
+			meta:       &Metadata{ICC: icc, CICP: &CICP{Primaries: 9, Transfer: 16}},
+			wantOK:     false,
+			wantReason: "AVIF color tags (primaries 9, transfer 16) are not sRGB and no ICC profile is embedded",
 		},
 		{
 			name:   "non-AVIF accepted",

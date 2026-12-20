@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	monplug "github.com/monbooru/registry/sdk/go"
 )
@@ -351,53 +350,51 @@ func TestPluginToolsRescan(t *testing.T) {
 	f.add(t, refPath, "")
 
 	cfg := defaultConfig()
-	p := &plugin{Plugin: &monplug.Plugin{}, toolsDir: dir}
-	p.cfg.Store(&cfg)
-	p.tc.Store(&Toolchain{})
+	cfg.ToolsDir = dir
+	p := &plugin{Plugin: &monplug.Plugin{}}
+	p.state.Store(&runtimeState{cfg: cfg, tc: Toolchain{}})
 
-	// The first call scans and finds nothing.
-	if tc := p.tools(); tc.Ready() || p.toolsAt.IsZero() {
-		t.Fatalf("first tools() = %+v at %v, want an incomplete toolchain after a scan", tc, p.toolsAt)
+	// tools() is a cache read; it never scans on a request path.
+	if tc := p.tools(); tc.CJXL != "" || len(f.counts) != 0 {
+		t.Fatalf("tools() = %+v after %d runs, want the cached empty toolchain", tc, len(f.counts))
 	}
+
+	// The background rescan scans an incomplete toolchain.
+	p.maybeRescanTools()
 	scans := f.counts[refPath]
 	if scans != 1 {
-		t.Fatalf("scanned %d times, want 1", scans)
+		t.Fatalf("maybeRescanTools scanned %d times, want 1", scans)
+	}
+	if tc := p.tools(); tc.CJXL != "" {
+		t.Fatalf("tools() = %+v, want the incomplete cached toolchain", tc)
 	}
 
-	// Incomplete, but the last scan is recent: no new scan.
-	p.tools()
-	if f.counts[refPath] != scans {
-		t.Fatalf("scanned %d times within the interval, want %d", f.counts[refPath], scans)
-	}
-
-	// The tools are installed, and the interval has passed: the next call
-	// scans and finds them.
+	// Tools are installed: the next background pass finds them.
 	f.banners[refPath] = bannerReference
 	f.add(t, candidate(dir, "djxl.exe"), bannerReference)
 	f.add(t, candidate(dir, "jxlinfo.exe"), bannerJXLInfo)
 	f.add(t, candidate(dir, "avifenc.exe"), bannerAVIF)
 	f.add(t, candidate(dir, "avifdec.exe"), bannerAVIF)
-	p.toolsAt = time.Now().Add(-2 * toolsRescanInterval)
+	p.maybeRescanTools()
 	tc := p.tools()
-	if !tc.Ready() || tc.JXLInfo == "" || tc.CJXL != refPath {
+	if !tc.HasJXLFor(JXLEncoderAuto) || !tc.HasAVIF() || tc.CJXL != refPath {
 		t.Fatalf("tools() after install = %+v, want the complete toolchain", tc)
 	}
 	scans = f.counts[refPath]
 
-	// A complete toolchain is not scanned again, however old the scan is.
-	p.toolsAt = time.Now().Add(-2 * toolsRescanInterval)
-	p.tools()
+	// A complete toolchain is not scanned again.
+	p.maybeRescanTools()
 	if f.counts[refPath] != scans {
 		t.Fatalf("complete toolchain scanned %d times, want %d", f.counts[refPath], scans)
 	}
 
-	// A settings save scans even when tools_dir did not change.
-	p.refreshTools(dir)
+	// A settings save scans synchronously and stores config and tools together.
+	p.applySettings(monplug.Settings{"tools_dir": dir})
 	if f.counts[refPath] != scans+1 {
-		t.Fatalf("refreshTools scanned %d times, want %d", f.counts[refPath], scans+1)
+		t.Fatalf("applySettings scanned %d times, want %d", f.counts[refPath], scans+1)
 	}
-	if p.toolsDir != dir || p.toolsAt.IsZero() {
-		t.Fatalf("refreshTools left toolsDir = %q, toolsAt = %v", p.toolsDir, p.toolsAt)
+	if p.config().ToolsDir != dir || !p.tools().HasJXLFor(JXLEncoderAuto) {
+		t.Fatalf("applySettings left config %+v and tools %+v", p.config(), p.tools())
 	}
 }
 
@@ -500,7 +497,7 @@ func TestJXLEncoderPathResolution(t *testing.T) {
 		t.Error("onlyRef.HasJXLFor(jixel) = true, want false")
 	}
 
-	onlyJixel := Toolchain{Jixel: "jixel-cli", DJXL: "djxl"}
+	onlyJixel := Toolchain{Jixel: "jixel-cli", DJXL: "djxl", JXLInfo: "jxlinfo"}
 	if path, kind := onlyJixel.JXLEncoderPath(JXLEncoderAuto); path != "jixel-cli" || kind != JXLEncoderJixel {
 		t.Errorf("onlyJixel auto = %q (%s), want jixel-cli (jixel)", path, kind)
 	}
@@ -509,6 +506,9 @@ func TestJXLEncoderPathResolution(t *testing.T) {
 	}
 	if !onlyJixel.HasJXLFor(JXLEncoderJixel) || !onlyJixel.HasJXLFor(JXLEncoderAuto) {
 		t.Error("onlyJixel should be ready for auto and jixel")
+	}
+	if (Toolchain{Jixel: "jixel-cli", DJXL: "djxl"}).HasJXLFor(JXLEncoderJixel) {
+		t.Error("JXL without jxlinfo must not report HasJXLFor")
 	}
 
 	both := Toolchain{CJXL: "ref-cjxl", Jixel: "jixel-cli", DJXL: "djxl"}

@@ -405,7 +405,7 @@ func ReadAVIFMetadata(data []byte) *Metadata {
 					continue
 				}
 				switch string(cb.content[:4]) {
-				case "prof":
+				case "prof", "rICC":
 					icc := cb.content[4:]
 					if len(icc) > 0 && len(m.ICC) == 0 {
 						m.ICC = append([]byte(nil), icc...)

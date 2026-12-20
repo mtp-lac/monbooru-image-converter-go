@@ -102,12 +102,10 @@ func TestPixelsEncodeDecodeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodePixels WebP lossless: %v", err)
 	}
-	// gen2brain/webp decodes into YCbCr 4:2:0 even for lossless files, so the
-	// round trip is close but not bit-exact through that decoder.
 	got = pixelsNRGBAAt(losslessImg, 3, 9)
 	want2 := pixelsNRGBAAt(src, 3, 9)
-	if !pixelsNear(got.R, want2.R, 40) || !pixelsNear(got.G, want2.G, 40) || !pixelsNear(got.B, want2.B, 40) {
-		t.Errorf("WebP lossless pixel = %+v, want about %+v", got, want2)
+	if got != want2 {
+		t.Errorf("WebP lossless pixel = %+v, want exactly %+v", got, want2)
 	}
 }
 

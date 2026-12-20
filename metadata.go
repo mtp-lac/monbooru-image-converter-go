@@ -148,12 +148,19 @@ func (m *Metadata) SyncRecipesForTarget(target Format) {
 }
 
 // CheckColorPolicy reports whether output pixels after conversion will keep
-// the intended colors. AVIF files tagged only by CICP (no ICC profile) are
-// safe when the primaries/transfer are sRGB-compatible, since avifdec outputs
-// raw values without color conversion.
+// the intended colors. AVIF files tagged only by CICP (no valid RGB ICC
+// profile) are safe when the primaries/transfer are sRGB-compatible, since
+// avifdec outputs raw values without color conversion. A valid non-RGB ICC
+// profile is dropped later, and a malformed one is unusable, so neither
+// excuses non-sRGB CICP tags.
 func CheckColorPolicy(srcFormat Format, meta *Metadata) (ok bool, reason string) {
-	if srcFormat != FormatAVIF || meta == nil || len(meta.ICC) > 0 || meta.CICP == nil {
+	if srcFormat != FormatAVIF || meta == nil || meta.CICP == nil {
 		return true, ""
+	}
+	if len(meta.ICC) > 0 {
+		if cs, valid := iccColorSpace(meta.ICC); valid && cs == "RGB" {
+			return true, ""
+		}
 	}
 	c := meta.CICP
 	primariesOK := c.Primaries == 1 || c.Primaries == 2

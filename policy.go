@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	defaultMaxMegapixels = 100       // Config.MaxMegapixels unless the setting says otherwise
-	maxMegapixelsSetting = 1_000_000 // the largest max_megapixels value that is honoured
+	defaultMaxMegapixels = 100    // Config.MaxMegapixels unless the setting says otherwise
+	maxMegapixelsSetting = 100000 // the largest max_megapixels value that is honoured (manifest max)
 )
 
 // defaultConfig is the plugin's configuration before monbooru sends settings.
@@ -38,8 +38,8 @@ func ConfigFromSettings(s monplug.Settings) Config {
 	if q := s.Int("quality"); q >= 1 && q <= 100 {
 		cfg.Quality = q
 	}
-	if _, ok := s["skip_same"]; ok {
-		cfg.SkipSame = s.Bool("skip_same")
+	if v, ok := s["skip_same"].(bool); ok {
+		cfg.SkipSame = v
 	}
 	// 0 turns the pixel limit off. A value that is missing (monbooru sends
 	// null for an int nobody set), not a whole number or out of range keeps
@@ -91,8 +91,8 @@ func ParseForm(form monplug.Settings, cfg Config) (ConvertRequest, error) {
 	}
 
 	lockRatio := true
-	if _, ok := form["ratio"]; ok {
-		lockRatio = form.Bool("ratio")
+	if v, ok := form["ratio"].(bool); ok {
+		lockRatio = v
 	}
 
 	return ConvertRequest{
@@ -216,6 +216,9 @@ func CheckPixelLimit(w, h, maxMP int) (pixels int64, ok bool) {
 	if w <= 0 || h <= 0 {
 		return 0, true
 	}
+	if int64(w) > math.MaxInt64/int64(h) {
+		return math.MaxInt64, maxMP <= 0
+	}
 	pixels = int64(w) * int64(h)
 	if maxMP <= 0 {
 		return pixels, true
@@ -225,7 +228,7 @@ func CheckPixelLimit(w, h, maxMP int) (pixels int64, ok bool) {
 
 // PixelLimitMessage says that what ("source" or "output") is over the limit.
 func PixelLimitMessage(what string, w, h, maxMP int) string {
-	return fmt.Sprintf("%s is %.1f MP, above the %d MP limit", what, float64(int64(w)*int64(h))/1e6, maxMP)
+	return fmt.Sprintf("%s is %.1f MP, above the %d MP limit", what, float64(w)*float64(h)/1e6, maxMP)
 }
 
 // PlanConversion decides what a conversion would do before anything is
@@ -264,9 +267,18 @@ func PlanConversion(info ImageInfo, req ConvertRequest, maxMegapixels int) (skip
 
 // ShouldRunSync reports whether a conversion is small enough and local enough
 // to finish inside the 10 s relay window instead of using a background Task.
+// Both source and target must be in-process formats: decoding a JXL/AVIF
+// source runs an external tool and belongs in a task.
 func ShouldRunSync(info ImageInfo, req ConvertRequest) bool {
 	spec, ok := LookupFormat(req.Target)
 	if !ok || spec.External {
+		return false
+	}
+	src, ok := FormatFromFileType(info.FileType)
+	if !ok {
+		return false
+	}
+	if srcSpec, ok := LookupFormat(src); !ok || srcSpec.External {
 		return false
 	}
 	if info.Width <= 0 || info.Height <= 0 {
