@@ -18,6 +18,7 @@ func ConfigFromSettings(s monplug.Settings) Config {
 		Quality:       90,
 		SkipSame:      true,
 		ToolsDir:      strings.TrimSpace(s.Text("tools_dir")),
+		JXLEncoder:    ParseJXLEncoder(s.Text("jxl_encoder")),
 	}
 	if f, ok := ParseFormat(s.Text("format")); ok {
 		cfg.DefaultFormat = f

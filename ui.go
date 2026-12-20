@@ -26,7 +26,7 @@ func (p *plugin) panel(r *http.Request) (*monplug.Panel, error) {
 		monplug.Text(fmt.Sprintf("Convert image #%d to another format. Tags, sources, collections, relations and annotations stay in Monbooru.", id)),
 		monplug.Pair("Current", formatLabelFromFileType(info.FileType)+" · "+dimsLabel(info.Width, info.Height)+" · "+humanBytes(info.FileSize)),
 		monplug.Pair("Stored prompts", sourceTypeLabel(info.SourceType)),
-		monplug.Pair("Encoders", toolsSummary(p.tools())),
+		monplug.Pair("Encoders", toolsSummary(p.tools(), cfg.JXLEncoder)),
 		monplug.Notice(monplug.Info, "PNG and WebP keep SD + ComfyUI prompts; JPEG keeps SD only; JPEG XL and AVIF keep neither in Monbooru."),
 		monplug.Form("Convert", "/convert",
 			monplug.Field{Key: "format", Type: "choice", Label: "Format", Choices: []string{"webp", "jpeg", "png", "jxl", "avif"}, Value: string(cfg.DefaultFormat)},
@@ -43,16 +43,29 @@ func (p *plugin) panel(r *http.Request) (*monplug.Panel, error) {
 // status reports whether the external JPEG XL and AVIF tools are available.
 func (p *plugin) status() (string, string) {
 	tc := p.tools()
+	cfg := p.config()
+	jxl := tc.HasJXLFor(cfg.JXLEncoder)
+	avif := tc.HasAVIF()
 	switch {
-	case tc.Ready():
+	case jxl && avif:
 		return monplug.OK, "encoders ready"
-	case tc.HasJXL():
+	case jxl:
 		return monplug.Warn, "AVIF tools missing"
-	case tc.HasAVIF():
-		return monplug.Warn, "JXL tools missing"
+	case avif:
+		return monplug.Warn, jxlMissingStatus(tc, cfg.JXLEncoder)
 	default:
 		return monplug.Warn, "JXL/AVIF tools missing"
 	}
+}
+
+func jxlMissingStatus(tc Toolchain, enc JXLEncoder) string {
+	if path, _ := tc.JXLEncoderPath(enc); path != "" {
+		return "JXL decoder (djxl) missing"
+	}
+	if enc == JXLEncoderAuto {
+		return "JXL tools missing"
+	}
+	return "JXL encoder missing (" + enc.Label() + ")"
 }
 
 // formatLabelFromFileType maps Monbooru's file_type to a display label.
@@ -111,17 +124,27 @@ func sourceTypeLabel(sourceType string) string {
 	}
 }
 
-func toolsSummary(tc Toolchain) string {
+func toolsSummary(tc Toolchain, enc JXLEncoder) string {
+	path, kind := tc.JXLEncoderPath(enc)
+	var jxl string
 	switch {
-	case tc.Ready():
-		return "JXL + AVIF ready"
-	case tc.HasJXL():
-		return "JXL ready, AVIF missing"
-	case tc.HasAVIF():
-		return "AVIF ready, JXL missing"
+	case path != "" && tc.DJXL != "":
+		jxl = "JXL (" + kind.Label() + ") ready"
+	case path != "":
+		jxl = "JXL (" + kind.Label() + ") encoder ready, djxl missing"
+	case enc != JXLEncoderAuto:
+		jxl = "JXL (" + enc.Label() + ") missing"
 	default:
+		jxl = "JXL missing"
+	}
+	avif := "AVIF ready"
+	if !tc.HasAVIF() {
+		avif = "AVIF missing"
+	}
+	if jxl == "JXL missing" && avif == "AVIF missing" {
 		return "missing (PNG/JPEG/WebP only)"
 	}
+	return jxl + ", " + avif
 }
 
 func truncateRunes(s string, n int) string {

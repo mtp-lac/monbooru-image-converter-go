@@ -4,6 +4,8 @@ package main
 // the contract between the codec layer, the metadata layer and the UI layer;
 // keep it free of implementation.
 
+import "strings"
+
 // Format identifies one supported still image format.
 type Format string
 
@@ -27,6 +29,39 @@ type FormatSpec struct {
 	KeepsComfy       bool   // Monbooru re-extracts ComfyUI prompts from this format
 }
 
+// JXLEncoder selects which JPEG XL encoder the plugin uses.
+type JXLEncoder string
+
+const (
+	JXLEncoderAuto   JXLEncoder = "auto"   // prefer reference libjxl, fall back to jixel-cli
+	JXLEncoderLibJXL JXLEncoder = "libjxl" // reference cjxl only
+	JXLEncoderJixel  JXLEncoder = "jixel"  // jixel-cli only
+)
+
+// ParseJXLEncoder maps a setting value to a JXLEncoder, defaulting to auto.
+func ParseJXLEncoder(s string) JXLEncoder {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "libjxl", "cjxl", "reference":
+		return JXLEncoderLibJXL
+	case "jixel", "jixel-cli", "jixelcli":
+		return JXLEncoderJixel
+	default:
+		return JXLEncoderAuto
+	}
+}
+
+// Label names the encoder for UI text.
+func (e JXLEncoder) Label() string {
+	switch e {
+	case JXLEncoderLibJXL:
+		return "libjxl"
+	case JXLEncoderJixel:
+		return "jixel-cli"
+	default:
+		return "auto"
+	}
+}
+
 // Config is the resolved plugin settings (see plugin.toml [settings]).
 type Config struct {
 	DefaultFormat   Format
@@ -34,6 +69,7 @@ type Config struct {
 	SkipSame        bool
 	AllowRecipeLoss bool
 	ToolsDir        string
+	JXLEncoder      JXLEncoder
 }
 
 // Metadata is the format-neutral metadata carried through a conversion. Every
@@ -84,14 +120,47 @@ type ConvertResult struct {
 // Toolchain holds the resolved external tool paths; an empty field means the
 // tool was not found or failed validation.
 type Toolchain struct {
-	CJXL    string
+	CJXL    string // reference libjxl cjxl
+	Jixel   string // jixel-cli, a cjxl-compatible encoder
 	DJXL    string
 	JXLInfo string
 	AVIFEnc string
 	AVIFDec string
 }
 
-func (t Toolchain) HasJXL() bool  { return t.CJXL != "" && t.DJXL != "" }
+// HasJXL reports whether JPEG XL encode and decode are available with auto
+// encoder selection.
+func (t Toolchain) HasJXL() bool { return t.HasJXLFor(JXLEncoderAuto) }
+
+// HasJXLFor reports whether JPEG XL encode and decode are available for enc.
+func (t Toolchain) HasJXLFor(enc JXLEncoder) bool {
+	path, _ := t.JXLEncoderPath(enc)
+	return path != "" && t.DJXL != ""
+}
+
+// JXLEncoderPath resolves the encoder binary for enc and which kind it is. It
+// returns "", "" when the requested encoder is not available.
+func (t Toolchain) JXLEncoderPath(enc JXLEncoder) (string, JXLEncoder) {
+	switch enc {
+	case JXLEncoderLibJXL:
+		if t.CJXL != "" {
+			return t.CJXL, JXLEncoderLibJXL
+		}
+	case JXLEncoderJixel:
+		if t.Jixel != "" {
+			return t.Jixel, JXLEncoderJixel
+		}
+	default:
+		if t.CJXL != "" {
+			return t.CJXL, JXLEncoderLibJXL
+		}
+		if t.Jixel != "" {
+			return t.Jixel, JXLEncoderJixel
+		}
+	}
+	return "", ""
+}
+
 func (t Toolchain) HasAVIF() bool { return t.AVIFEnc != "" && t.AVIFDec != "" }
 func (t Toolchain) Ready() bool   { return t.HasJXL() && t.HasAVIF() }
 

@@ -32,7 +32,7 @@ func main() {
 func newPlugin() *plugin {
 	base := monplug.New()
 	p := &plugin{Plugin: base}
-	defCfg := Config{DefaultFormat: FormatWebP, Quality: 90, SkipSame: true}
+	defCfg := Config{DefaultFormat: FormatWebP, Quality: 90, SkipSame: true, JXLEncoder: JXLEncoderAuto}
 	defTC := Toolchain{}
 	p.cfg.Store(&defCfg)
 	p.tc.Store(&defTC)
@@ -62,7 +62,7 @@ func (p *plugin) tools() Toolchain {
 }
 
 func (p *plugin) converter() *Converter {
-	return &Converter{P: p.Plugin, Tools: p.tools(), TempDir: p.DataDir}
+	return &Converter{P: p.Plugin, Tools: p.tools(), JXLEncoder: p.config().JXLEncoder, TempDir: p.DataDir}
 }
 
 func (p *plugin) refreshTools(dir string) {

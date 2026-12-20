@@ -125,8 +125,15 @@ label   = "Allow recipe loss (batch)"
 hint    = "Let batch buttons drop SD/ComfyUI prompts that Monbooru cannot read back."
 default = false
 
+[settings.jxl_encoder]
+type    = "choice"
+label   = "JPEG XL encoder"
+hint    = "auto prefers reference libjxl (cjxl) and falls back to jixel-cli. Decoding still uses djxl."
+default = "auto"
+choices = ["auto", "libjxl", "jixel"]
+
 [settings.tools_dir]
 type    = "text"
 label   = "Encoder tools folder"
-hint    = "Folder holding libjxl/ and libavif/ (optional). Empty tries XL Converter's path and PATH."
+hint    = "Folder holding libjxl/ and libavif/ (optional). Empty checks the plugin data folder and PATH."
 default = ""

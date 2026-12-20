@@ -22,12 +22,13 @@ It is a Go rewrite of [monbooru-image-converter](https://github.com/GideonLovecr
 ## Requirements
 
 - A Monbooru build with **plugin contract 2** (the `dev` branch / upcoming release). Contract 1 builds will not load this plugin.
-- For **JPEG XL** and **AVIF** conversions, the reference command-line tools:
-  - `cjxl`, `djxl`, `jxlinfo` (reference libjxl),
-  - `avifenc`, `avifdec` (libavif).
+- For **JPEG XL** conversions:
+  - `djxl` and `jxlinfo` (reference libjxl) for decoding and inspection,
+  - an encoder: reference `cjxl` (libjxl) or `jixel-cli` (a `cjxl`-compatible encoder). The **JPEG XL encoder** setting picks between them.
+- For **AVIF** conversions: `avifenc`, `avifdec` (libavif).
 - PNG/JPEG/WebP conversions need no external tools.
 
-> **Note on `cjxl`:** The plugin validates `cjxl` and `djxl` with `-V` and requires reference libjxl builds (rejecting non-reference wrappers such as `jixel-cli`).
+> **Note on JXL encoders:** Every candidate is probed with `-V`. Reference libjxl builds print `cjxl v…` / `the JPEG XL Project`; `jixel-cli` prints `jixel-cli …`. Both are accepted as encoders and the plugin records which kind each path is; `djxl` must be reference libjxl. If a folder holds both (for example a reference `cjxl` alongside a `cjxl.exe` that is really `jixel-cli`), both are discovered and the setting decides which one encodes.
 
 ### Tool discovery order
 
@@ -36,7 +37,7 @@ It is a Go rewrite of [monbooru-image-converter](https://github.com/GideonLovecr
 3. `<plugin data dir>/bin`.
 4. `PATH`.
 
-If JXL/AVIF tools are missing, PNG/JPEG/WebP still work; the footer status says which toolchain is missing.
+`jixel-cli.exe`, `jixel.exe` and a `cjxl.exe` that identifies as jixel-cli are all recognized as the jixel encoder. If JXL/AVIF tools are missing, PNG/JPEG/WebP still work; the footer status says which toolchain is missing.
 
 ## Install
 
@@ -64,6 +65,7 @@ The plugin is written in Go with `CGO_ENABLED=0` and Go 1.27.5 (no newer than Mo
 | `quality` | int 1–100 | `90` | Quality used by quick/batch buttons and preselected in the Convert box. |
 | `skip_same` | bool | `true` | Skip an image already in the target format when no resize is requested. |
 | `allow_recipe_loss` | bool | `false` | Let quick/batch buttons convert even when Monbooru would stop seeing stored SD/ComfyUI prompts. |
+| `jxl_encoder` | choice (`auto`, `libjxl`, `jixel`) | `auto` | JPEG XL encoder: `auto` prefers reference `cjxl` and falls back to `jixel-cli`; `libjxl` or `jixel` force one. Decoding always uses `djxl`. |
 | `tools_dir` | text | empty | Folder holding `libjxl/` and/or `libavif/` (optional). |
 
 ## Convert box
@@ -101,7 +103,7 @@ Monbooru re-extracts generation metadata from the replaced file. The plugin mirr
 - **IPTC/Photoshop IRB**: kept for JPEG → JPEG. Dropped with a warning for other targets.
 - **JPEG size limits**: an `APP1` segment holds at most 65533 bytes. If EXIF is too large, `Make`/`Model` (usually the bulky ComfyUI JSON) are dropped first; if it is still too large, EXIF is dropped with a warning. Oversized XMP/IPTC are dropped with a warning. ICC is split into `APP2` chunks.
 - **WebP**: the encoded bitstream is re-wrapped in an extended `VP8X` container when ICC/EXIF/XMP are present; alpha flags are set from `ALPH`/`VP8L`/source flags.
-- **JXL/AVIF embedding**: `cjxl` runs with `--container=1 --compress_boxes=0` so the Exif box stays readable; metadata is passed as raw payloads via `-x exif=/xmp=/icc_pathname=`. `avifenc` gets `--exif`, `--xmp`, `--icc`.
+- **JXL/AVIF embedding**: reference `cjxl` runs with `--container=1 --compress_boxes=0` so the Exif box stays readable and gets raw payloads via `-x exif=/xmp=/icc_pathname=`. `jixel-cli` receives `--exif`, `--xmp` and `--icc-profile`, which also force the container form. `avifenc` gets `--exif`, `--xmp`, `--icc`.
 - Metadata parsing is deliberately tolerant: malformed chunks/boxes are skipped, never fatal.
 
 ## Quality semantics
@@ -110,7 +112,7 @@ Monbooru re-extracts generation metadata from the replaced file. The plugin mirr
 | --- | --- | --- |
 | JPEG | libjpeg quality | libjpeg quality 100 |
 | WebP | lossy (libwebp via gen2brain/webp) | lossless (`Exact` RGB) |
-| JPEG XL | `cjxl -q Q -e 7` | mathematically lossless |
+| JPEG XL | `cjxl -q Q -e 7` or `jixel-cli -q Q -e 7` | mathematically lossless (`-q 100`) |
 | AVIF | `avifenc -q Q -y 444` | `avifenc --lossless -y 444` |
 | PNG | ignored (lossless) | ignored (lossless) |
 
@@ -126,7 +128,8 @@ Monbooru re-extracts generation metadata from the replaced file. The plugin mirr
 
 ## Known limitations
 
-- JPEG XL and AVIF cannot be decoded/encoded without `djxl`/`avifdec` and `cjxl`/`avifenc`; there is no pure-Go fallback for those formats in this plugin.
+- JPEG XL and AVIF cannot be decoded/encoded without `djxl`/`avifdec` and a JXL encoder (`cjxl` or `jixel-cli`)/`avifenc`; there is no pure-Go fallback for those formats in this plugin.
+- `jixel-cli` is encoder-only: decoding JPEG XL inputs still requires reference `djxl`.
 - Monbooru itself does not extract generation recipes from JXL/AVIF (hence the override); recipe rows are recreated when converting back to PNG/WebP with this plugin.
 - IPTC/Photoshop metadata is only carried between JPEG files. Extra PNG text chunks are only carried between PNG files.
 - EXIF MakerNote is preserved as opaque bytes; vendors whose MakerNote uses absolute offsets may show stale internal offsets after EXIF rebuilding.
@@ -143,7 +146,7 @@ CGO_ENABLED=0 go build -o image-converter-go .
 monbooru plugin check .
 ```
 
-Unit tests cover EXIF round-trips, PNG/JPEG/WebP/JXL/AVIF metadata parsing/writing, pixel orientation/resizing/encoding, policy/form parsing, and tool discovery.
+Unit tests cover EXIF round-trips, PNG/JPEG/WebP/JXL/AVIF metadata parsing/writing, pixel orientation/resizing/encoding, policy/form parsing, tool discovery, encoder selection, and JXL encode/decode round-trips (the external-tool tests skip when the tools are not installed).
 
 ## License
 

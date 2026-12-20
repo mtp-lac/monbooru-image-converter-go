@@ -25,6 +25,9 @@ func TestConfigFromSettingsDefaults(t *testing.T) {
 	if cfg.ToolsDir != "" {
 		t.Errorf("ToolsDir = %q, want empty", cfg.ToolsDir)
 	}
+	if cfg.JXLEncoder != JXLEncoderAuto {
+		t.Errorf("JXLEncoder = %q, want auto", cfg.JXLEncoder)
+	}
 }
 
 func TestConfigFromSettingsValid(t *testing.T) {
@@ -34,6 +37,7 @@ func TestConfigFromSettingsValid(t *testing.T) {
 		"skip_same":         false,
 		"allow_recipe_loss": true,
 		"tools_dir":         "  C:/tools  ",
+		"jxl_encoder":       "jixel",
 	})
 	if cfg.DefaultFormat != FormatJPEG {
 		t.Errorf("DefaultFormat = %q, want %q", cfg.DefaultFormat, FormatJPEG)
@@ -49,6 +53,9 @@ func TestConfigFromSettingsValid(t *testing.T) {
 	}
 	if cfg.ToolsDir != "C:/tools" {
 		t.Errorf("ToolsDir = %q, want trimmed value", cfg.ToolsDir)
+	}
+	if cfg.JXLEncoder != JXLEncoderJixel {
+		t.Errorf("JXLEncoder = %q, want jixel", cfg.JXLEncoder)
 	}
 }
 

@@ -18,9 +18,10 @@ import (
 
 // Converter runs conversions against one Monbooru plugin instance.
 type Converter struct {
-	P       *monplug.Plugin
-	Tools   Toolchain
-	TempDir string // base dir for temp files (plugin data dir); "" means os.TempDir
+	P          *monplug.Plugin
+	Tools      Toolchain
+	JXLEncoder JXLEncoder
+	TempDir    string // base dir for temp files (plugin data dir); "" means os.TempDir
 }
 
 // ImageInfo reads the image record the conversion checks before downloading.
@@ -259,16 +260,19 @@ func (c *Converter) decodeExternal(ctx context.Context, format Format, data []by
 	return img, icc, nil
 }
 
-// encodeExternal encodes JPEG XL or AVIF through cjxl/avifenc. The image is
-// handed to the tool as PNG along with the raw EXIF/XMP/ICC payloads.
+// encodeExternal encodes JPEG XL or AVIF through cjxl, jixel-cli or avifenc.
+// The image is handed to the tool as PNG along with the raw EXIF/XMP/ICC
+// payloads.
 func (c *Converter) encodeExternal(ctx context.Context, target Format, img image.Image, quality int, meta *Metadata) ([]byte, error) {
 	var exe, outName string
+	var jxlKind JXLEncoder
 	switch target {
 	case FormatJXL:
-		if c.Tools.CJXL == "" {
-			return nil, errors.New("JPEG XL encoding needs cjxl; set the tools folder in the plugin settings")
+		path, kind := c.Tools.JXLEncoderPath(c.JXLEncoder)
+		if path == "" {
+			return nil, jxlEncoderMissingError(c.JXLEncoder)
 		}
-		exe, outName = c.Tools.CJXL, "out.jxl"
+		exe, outName, jxlKind = path, "out.jxl", kind
 	case FormatAVIF:
 		if c.Tools.AVIFEnc == "" {
 			return nil, errors.New("AVIF encoding needs avifenc; set the tools folder in the plugin settings")
@@ -320,22 +324,43 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 
 	var args []string
 	if target == FormatJXL {
-		args = []string{
-			inPath, outPath,
-			"-q", strconv.Itoa(quality),
-			"-e", "7",
-			"--container=1",
-			"--compress_boxes=0",
-			"--quiet",
-		}
-		if exifPath != "" {
-			args = append(args, "-x", "exif="+exifPath)
-		}
-		if xmpPath != "" {
-			args = append(args, "-x", "xmp="+xmpPath)
-		}
-		if iccPath != "" {
-			args = append(args, "-x", "icc_pathname="+iccPath)
+		if jxlKind == JXLEncoderJixel {
+			// jixel-cli accepts -q (100 = lossless) and -e 1..10, cannot
+			// force a container, and takes metadata through its own flags;
+			// --exif/--xmp/--icc-profile make it write a container.
+			args = []string{
+				inPath, outPath,
+				"-q", strconv.Itoa(quality),
+				"-e", "7",
+				"--quiet",
+			}
+			if exifPath != "" {
+				args = append(args, "--exif", exifPath)
+			}
+			if xmpPath != "" {
+				args = append(args, "--xmp", xmpPath)
+			}
+			if iccPath != "" {
+				args = append(args, "--icc-profile", iccPath)
+			}
+		} else {
+			args = []string{
+				inPath, outPath,
+				"-q", strconv.Itoa(quality),
+				"-e", "7",
+				"--container=1",
+				"--compress_boxes=0",
+				"--quiet",
+			}
+			if exifPath != "" {
+				args = append(args, "-x", "exif="+exifPath)
+			}
+			if xmpPath != "" {
+				args = append(args, "-x", "xmp="+xmpPath)
+			}
+			if iccPath != "" {
+				args = append(args, "-x", "icc_pathname="+iccPath)
+			}
 		}
 	} else {
 		if quality >= 100 {
@@ -366,4 +391,15 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 		return nil, fmt.Errorf("encoder produced an empty %s file", target)
 	}
 	return out, nil
+}
+
+func jxlEncoderMissingError(enc JXLEncoder) error {
+	switch enc {
+	case JXLEncoderLibJXL:
+		return errors.New("JPEG XL encoding with libjxl needs cjxl; set the tools folder in the plugin settings")
+	case JXLEncoderJixel:
+		return errors.New("JPEG XL encoding with jixel-cli needs jixel-cli; set the tools folder in the plugin settings")
+	default:
+		return errors.New("JPEG XL encoding needs cjxl or jixel-cli; set the tools folder in the plugin settings")
+	}
 }

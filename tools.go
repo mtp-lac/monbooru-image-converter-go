@@ -23,6 +23,7 @@ type toolKind int
 
 const (
 	toolCJXL toolKind = iota
+	toolJixel
 	toolDJXL
 	toolJXLInfo
 	toolAVIFEnc
@@ -40,6 +41,11 @@ var toolDefinitions = []toolDefinition{
 		kind:   toolCJXL,
 		cands:  []string{"libjxl-d/cjxl.exe", "libjxl/cjxl.exe_bak", "libjxl/cjxl.exe", "cjxl.exe"},
 		lookup: []string{"cjxl"},
+	},
+	{
+		kind:   toolJixel,
+		cands:  []string{"libjxl/jixel-cli.exe", "libjxl/jixel.exe", "libjxl/cjxl.exe", "libjxl-d/jixel-cli.exe", "libjxl-d/jixel.exe", "libjxl-d/cjxl.exe", "jixel-cli.exe", "jixel.exe", "cjxl.exe"},
+		lookup: []string{"jixel-cli", "jixel", "cjxl"},
 	},
 	{
 		kind:   toolDJXL,
@@ -90,6 +96,8 @@ func setTool(tc *Toolchain, kind toolKind, path string) {
 	switch kind {
 	case toolCJXL:
 		tc.CJXL = path
+	case toolJixel:
+		tc.Jixel = path
 	case toolDJXL:
 		tc.DJXL = path
 	case toolJXLInfo:
@@ -178,9 +186,12 @@ func toolOutputMatches(kind toolKind, out []byte) bool {
 	lower := strings.ToLower(text)
 	switch kind {
 	case toolCJXL, toolDJXL:
-		// jixel-cli 0.5.16 prints "jixel-cli ..." and has no license; the
-		// reference builds print "JPEG XL" / "the JPEG XL Project".
-		return strings.Contains(lower, "jpeg xl")
+		// Reference builds print "cjxl v0.12.0 ..." / "the JPEG XL Project".
+		// jixel-cli prints "jixel-cli 0.5.16" and is accepted only as the
+		// jixel encoder.
+		return strings.Contains(lower, "jpeg xl") && !strings.Contains(lower, "jixel")
+	case toolJixel:
+		return strings.Contains(lower, "jixel")
 	case toolAVIFEnc, toolAVIFDec:
 		return strings.Contains(text, "Version:")
 	case toolJXLInfo:
