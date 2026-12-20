@@ -36,54 +36,66 @@ type toolDefinition struct {
 	lookup []string // names for PATH lookup
 }
 
+// toolDefinitions lists each tool with the layouts it may have in a base
+// folder (cands) and the names looked up on PATH (lookup). cands are tried in
+// order within one base folder, and the base folders in the order of
+// toolBaseDirs. Only two layouts are recognised, so the plugin behaves the same
+// on every machine: bare names, and the libjxl/ and libavif/ subfolders.
+// cjxl.exe is a candidate for both encoders because jixel-cli is also
+// distributed under that name; the version probe tells them apart.
 var toolDefinitions = []toolDefinition{
 	{
 		kind:   toolCJXL,
-		cands:  []string{"libjxl-d/cjxl.exe", "libjxl/cjxl.exe_bak", "libjxl/cjxl.exe", "cjxl.exe"},
+		cands:  []string{"cjxl.exe", "libjxl/cjxl.exe"},
 		lookup: []string{"cjxl"},
 	},
 	{
 		kind:   toolJixel,
-		cands:  []string{"libjxl/jixel-cli.exe", "libjxl/jixel.exe", "libjxl/cjxl.exe", "libjxl-d/jixel-cli.exe", "libjxl-d/jixel.exe", "libjxl-d/cjxl.exe", "jixel-cli.exe", "jixel.exe", "cjxl.exe"},
+		cands:  []string{"jixel-cli.exe", "jixel.exe", "libjxl/jixel-cli.exe", "libjxl/jixel.exe", "cjxl.exe", "libjxl/cjxl.exe"},
 		lookup: []string{"jixel-cli", "jixel", "cjxl"},
 	},
 	{
 		kind:   toolDJXL,
-		cands:  []string{"libjxl/djxl.exe", "libjxl-d/djxl.exe", "djxl.exe"},
+		cands:  []string{"djxl.exe", "libjxl/djxl.exe"},
 		lookup: []string{"djxl"},
 	},
 	{
 		kind:   toolJXLInfo,
-		cands:  []string{"libjxl/jxlinfo.exe", "libjxl-d/jxlinfo.exe", "jxlinfo.exe"},
+		cands:  []string{"jxlinfo.exe", "libjxl/jxlinfo.exe"},
 		lookup: []string{"jxlinfo"},
 	},
 	{
 		kind:   toolAVIFEnc,
-		cands:  []string{"libavif/avifenc.exe", "avifenc.exe"},
+		cands:  []string{"avifenc.exe", "libavif/avifenc.exe"},
 		lookup: []string{"avifenc"},
 	},
 	{
 		kind:   toolAVIFDec,
-		cands:  []string{"libavif/avifdec.exe", "avifdec.exe"},
+		cands:  []string{"avifdec.exe", "libavif/avifdec.exe"},
 		lookup: []string{"avifdec"},
 	},
 }
 
-// DiscoverTools resolves and validates the external encoders/decoders. It never
-// returns a path that failed its version probe; missing tools stay empty.
-func DiscoverTools(dataDir, toolsDir string) Toolchain {
+// DiscoverTools resolves and validates the external encoders/decoders in the
+// folders of toolBaseDirs(toolsDir) and on PATH. It never returns a path that
+// failed its version probe; missing tools stay empty. Each binary is run at
+// most once per call, even when it is a candidate for several tools or reached
+// through several names.
+func DiscoverTools(toolsDir string) Toolchain {
 	var tc Toolchain
+	probes := newToolProber()
+	bases := toolBaseDirs(toolsDir)
 	for _, def := range toolDefinitions {
-		if path := findInBaseDirs(def, toolBaseDirs(dataDir, toolsDir)); path != "" {
+		if path := findInBaseDirs(def, bases, probes); path != "" {
 			setTool(&tc, def.kind, path)
 			continue
 		}
 		for _, name := range def.lookup {
-			found, err := exec.LookPath(name)
-			if err != nil || found == "" {
+			found := probes.lookPath(name)
+			if found == "" {
 				continue
 			}
-			if validates(found, def.kind) {
+			if probes.validates(found, def.kind) {
 				setTool(&tc, def.kind, found)
 				break
 			}
@@ -109,7 +121,12 @@ func setTool(tc *Toolchain, kind toolKind, path string) {
 	}
 }
 
-func toolBaseDirs(dataDir, toolsDir string) []string {
+// toolBaseDirs lists the folders searched for the tools, in order and without
+// duplicates: MONBOORU_CONVERTER_TOOLS, the tools_dir setting, then the
+// plugin's own folder and its bin subfolder. PATH is searched after them, by
+// binary name. Nothing else is assumed: no other location is scanned and
+// nothing is downloaded.
+func toolBaseDirs(toolsDir string) []string {
 	var dirs []string
 	add := func(d string) {
 		d = strings.TrimSpace(d)
@@ -125,21 +142,38 @@ func toolBaseDirs(dataDir, toolsDir string) []string {
 	}
 	add(os.Getenv("MONBOORU_CONVERTER_TOOLS"))
 	add(toolsDir)
-	if dataDir != "" {
-		add(filepath.Join(dataDir, "bin"))
-	}
-	if runtime.GOOS == "windows" {
-		add(`C:\Program Files (x86)\XL Converter\_internal\bin\win`)
-		add(`C:\Program Files\XL Converter\_internal\bin\win`)
+	if folder := pluginFolder(); folder != "" {
+		add(folder)
+		add(filepath.Join(folder, "bin"))
 	}
 	return dirs
 }
 
-func findInBaseDirs(def toolDefinition, bases []string) string {
+// executableFolder gives the path of the running binary; tests replace it.
+var executableFolder = os.Executable
+
+// pluginFolder is the plugin's own folder, the one holding plugin.toml and the
+// binary, where users are told to put the encoders: the directory of the
+// running executable, or the working directory when that is unknown. Monbooru
+// starts a plugin in its folder.
+func pluginFolder() string {
+	if exe, err := executableFolder(); err == nil && exe != "" {
+		if dir := filepath.Dir(exe); dir != "." && dir != "" {
+			return dir
+		}
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	return wd
+}
+
+func findInBaseDirs(def toolDefinition, bases []string, probes *toolProber) string {
 	for _, base := range bases {
 		for _, rel := range def.cands {
 			for _, path := range candidatePaths(base, rel) {
-				if validates(path, def.kind) {
+				if probes.validates(path, def.kind) {
 					return path
 				}
 			}
@@ -160,15 +194,39 @@ func candidatePaths(base, rel string) []string {
 	return []string{filepath.Join(base, bare), filepath.Join(base, rel)}
 }
 
-func validates(path string, kind toolKind) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return false
+// toolProbe is the outcome of running one candidate binary with its probe
+// argument. ok is false when the file is missing, is not a regular file or did
+// not answer in time; out is then meaningless.
+type toolProbe struct {
+	out []byte
+	ok  bool
+}
+
+// toolProber caches the probes of one DiscoverTools call, so a binary that is
+// a candidate for several tools (cjxl.exe is tried as reference cjxl and as
+// jixel-cli, and again as "cjxl" from PATH) is run only once and its output is
+// matched against each expectation. It also remembers PATH lookups. A
+// toolProber belongs to one discovery and is not shared between goroutines.
+type toolProber struct {
+	runs  map[string]toolProbe
+	paths map[string]string
+}
+
+func newToolProber() *toolProber {
+	return &toolProber{
+		runs:  map[string]toolProbe{},
+		paths: map[string]string{},
 	}
-	arg := "-V"
-	if kind == toolJXLInfo {
-		arg = "-h"
-	}
+}
+
+// runBinary runs one candidate binary with its probe argument; tests replace
+// it to answer without a real executable.
+var runBinary = runProcess
+
+// runProcess runs path with arg and returns its combined output. ok is false
+// when it did not answer within toolProbeTimeout; the exit status is not
+// consulted, only the output is.
+func runProcess(path, arg string) ([]byte, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), toolProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, arg)
@@ -176,9 +234,52 @@ func validates(path string, kind toolKind) bool {
 	cmd.WaitDelay = 2 * time.Second
 	out, _ := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		return false
+		return nil, false
 	}
-	return toolOutputMatches(kind, out)
+	return out, true
+}
+
+// probeArg is the argument each tool answers with its version or usage.
+func probeArg(kind toolKind) string {
+	if kind == toolJXLInfo {
+		return "-h"
+	}
+	return "-V"
+}
+
+// probeTool runs path with arg once it is known to be a file, never a folder.
+func probeTool(path, arg string) toolProbe {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return toolProbe{}
+	}
+	out, ok := runBinary(path, arg)
+	return toolProbe{out: out, ok: ok}
+}
+
+// lookPath resolves name through PATH, once per call; "" when there is none.
+func (pr *toolProber) lookPath(name string) string {
+	if found, hit := pr.paths[name]; hit {
+		return found
+	}
+	found, err := exec.LookPath(name)
+	if err != nil {
+		found = ""
+	}
+	pr.paths[name] = found
+	return found
+}
+
+// validates reports whether path is a file that answers its probe argument in
+// time and prints what kind is expected to print. A miss is cached as well.
+func (pr *toolProber) validates(path string, kind toolKind) bool {
+	key := probeArg(kind) + "\x00" + filepath.Clean(path)
+	probe, hit := pr.runs[key]
+	if !hit {
+		probe = probeTool(path, probeArg(kind))
+		pr.runs[key] = probe
+	}
+	return probe.ok && toolOutputMatches(kind, probe.out)
 }
 
 func toolOutputMatches(kind toolKind, out []byte) bool {

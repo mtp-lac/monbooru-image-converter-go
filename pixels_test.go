@@ -111,6 +111,28 @@ func TestPixelsEncodeDecodeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPixelsEncodePNGTool(t *testing.T) {
+	src := pixelsTestImage(16, 12)
+	data, err := encodePNGTool(src)
+	if err != nil {
+		t.Fatalf("encodePNGTool: %v", err)
+	}
+	if f, ok := DetectFormat(data); !ok || f != FormatPNG {
+		t.Fatalf("encodePNGTool output is not PNG: (%q, %v)", f, ok)
+	}
+	img, err := DecodePixels(FormatPNG, data)
+	if err != nil {
+		t.Fatalf("DecodePixels(encodePNGTool output): %v", err)
+	}
+	if img.Bounds().Dx() != 16 || img.Bounds().Dy() != 12 {
+		t.Fatalf("PNG bounds = %v", img.Bounds())
+	}
+	want := pixelsNRGBAAt(src, 7, 5)
+	if got := pixelsNRGBAAt(img, 7, 5); got != want {
+		t.Errorf("PNG pixel = %+v, want %+v", got, want)
+	}
+}
+
 func TestPixelsDecodeExternalsReturnError(t *testing.T) {
 	if _, err := DecodePixels(FormatJXL, []byte{0xff, 0x0a}); err == nil {
 		t.Error("DecodePixels(JXL) succeeded")

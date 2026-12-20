@@ -8,6 +8,19 @@ import (
 	monplug "github.com/monbooru/registry/sdk/go"
 )
 
+func TestDefaultConfig(t *testing.T) {
+	want := Config{
+		DefaultFormat: FormatWebP,
+		Quality:       90,
+		SkipSame:      true,
+		JXLEncoder:    JXLEncoderAuto,
+		MaxMegapixels: 100,
+	}
+	if cfg := defaultConfig(); cfg != want {
+		t.Fatalf("defaultConfig() = %+v, want %+v", cfg, want)
+	}
+}
+
 func TestConfigFromSettingsDefaults(t *testing.T) {
 	cfg := ConfigFromSettings(monplug.Settings{})
 	if cfg.DefaultFormat != FormatWebP {
@@ -28,6 +41,9 @@ func TestConfigFromSettingsDefaults(t *testing.T) {
 	if cfg.JXLEncoder != JXLEncoderAuto {
 		t.Errorf("JXLEncoder = %q, want auto", cfg.JXLEncoder)
 	}
+	if cfg.MaxMegapixels != 100 {
+		t.Errorf("MaxMegapixels = %d, want 100", cfg.MaxMegapixels)
+	}
 }
 
 func TestConfigFromSettingsValid(t *testing.T) {
@@ -38,6 +54,7 @@ func TestConfigFromSettingsValid(t *testing.T) {
 		"allow_recipe_loss": true,
 		"tools_dir":         "  C:/tools  ",
 		"jxl_encoder":       "jixel",
+		"max_megapixels":    float64(250),
 	})
 	if cfg.DefaultFormat != FormatJPEG {
 		t.Errorf("DefaultFormat = %q, want %q", cfg.DefaultFormat, FormatJPEG)
@@ -56,6 +73,36 @@ func TestConfigFromSettingsValid(t *testing.T) {
 	}
 	if cfg.JXLEncoder != JXLEncoderJixel {
 		t.Errorf("JXLEncoder = %q, want jixel", cfg.JXLEncoder)
+	}
+	if cfg.MaxMegapixels != 250 {
+		t.Errorf("MaxMegapixels = %d, want 250", cfg.MaxMegapixels)
+	}
+}
+
+func TestConfigFromSettingsMaxMegapixels(t *testing.T) {
+	cases := []struct {
+		name string
+		s    monplug.Settings
+		want int
+	}{
+		{"absent keeps the default", monplug.Settings{}, 100},
+		{"null keeps the default", monplug.Settings{"max_megapixels": nil}, 100},
+		{"zero turns the limit off", monplug.Settings{"max_megapixels": float64(0)}, 0},
+		{"one megapixel", monplug.Settings{"max_megapixels": float64(1)}, 1},
+		{"setting range maximum", monplug.Settings{"max_megapixels": float64(100000)}, 100000},
+		{"largest honoured value", monplug.Settings{"max_megapixels": float64(1000000)}, 1000000},
+		{"negative keeps the default", monplug.Settings{"max_megapixels": float64(-1)}, 100},
+		{"above the honoured range keeps the default", monplug.Settings{"max_megapixels": float64(1000001)}, 100},
+		{"fraction keeps the default", monplug.Settings{"max_megapixels": 12.5}, 100},
+		{"text keeps the default", monplug.Settings{"max_megapixels": "50"}, 100},
+		{"bool keeps the default", monplug.Settings{"max_megapixels": true}, 100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if cfg := ConfigFromSettings(tc.s); cfg.MaxMegapixels != tc.want {
+				t.Fatalf("MaxMegapixels = %d, want %d", cfg.MaxMegapixels, tc.want)
+			}
+		})
 	}
 }
 

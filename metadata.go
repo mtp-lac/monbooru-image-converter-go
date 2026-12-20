@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	metaKeyParameters = "parameters"
@@ -144,6 +147,32 @@ func (m *Metadata) SyncRecipesForTarget(target Format) {
 	}
 }
 
+// CheckColorPolicy reports whether output pixels after conversion will keep
+// the intended colors. AVIF files tagged only by CICP (no ICC profile) are
+// safe when the primaries/transfer are sRGB-compatible, since avifdec outputs
+// raw values without color conversion.
+func CheckColorPolicy(srcFormat Format, meta *Metadata) (ok bool, reason string) {
+	if srcFormat != FormatAVIF || meta == nil || len(meta.ICC) > 0 || meta.CICP == nil {
+		return true, ""
+	}
+	c := meta.CICP
+	primariesOK := c.Primaries == 1 || c.Primaries == 2
+	transferOK := c.Transfer == 1 || c.Transfer == 2 || c.Transfer == 6 || c.Transfer == 7 || c.Transfer == 13
+	if primariesOK && transferOK {
+		return true, ""
+	}
+	return false, fmt.Sprintf("AVIF color tags (primaries %d, transfer %d) are not sRGB and no ICC profile is embedded", c.Primaries, c.Transfer)
+}
+
+// iccColorSpace returns the trimmed data colour space from a valid-looking
+// ICC profile header (signature "acsp" at offset 36).
+func iccColorSpace(icc []byte) (string, bool) {
+	if len(icc) < 128 || string(icc[36:40]) != "acsp" {
+		return "", false
+	}
+	return strings.TrimSpace(string(icc[16:20])), true
+}
+
 // PrepareMetadata prepares a Metadata struct for writing into target at the
 // given output dimensions and returns human-readable warnings about fields the
 // target cannot carry.
@@ -163,6 +192,12 @@ func PrepareMetadata(meta *Metadata, target Format, width, height int) []string 
 			}
 		}
 		warnings = append(warnings, w)
+	}
+	if len(meta.ICC) > 0 {
+		if cs, ok := iccColorSpace(meta.ICC); ok && cs != "RGB" {
+			meta.ICC = nil
+			addWarning(fmt.Sprintf("%s ICC profile dropped (output is RGB)", cs))
+		}
 	}
 	if len(meta.IPTC) > 0 && target != FormatJPEG {
 		addWarning("IPTC/Photoshop metadata is kept only in JPEG")

@@ -146,14 +146,24 @@ func FlattenAlpha(img image.Image, bg color.Color) *image.RGBA {
 	return dst
 }
 
-// EncodePNG encodes img as PNG; quality is ignored.
-func EncodePNG(img image.Image, quality int) ([]byte, error) {
+func encodePNGWithLevel(img image.Image, level png.CompressionLevel) ([]byte, error) {
 	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
+	enc := png.Encoder{CompressionLevel: level}
 	if err := enc.Encode(&buf, img); err != nil {
 		return nil, fmt.Errorf("encode PNG: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// EncodePNG encodes img as PNG; quality is ignored.
+func EncodePNG(img image.Image, quality int) ([]byte, error) {
+	return encodePNGWithLevel(img, png.DefaultCompression)
+}
+
+// encodePNGTool encodes img as PNG with the fastest compression for handing
+// to external encoders, which decode it immediately.
+func encodePNGTool(img image.Image) ([]byte, error) {
+	return encodePNGWithLevel(img, png.BestSpeed)
 }
 
 // EncodeJPEG flattens alpha onto white and encodes img as JPEG.

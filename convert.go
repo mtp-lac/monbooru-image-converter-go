@@ -18,10 +18,11 @@ import (
 
 // Converter runs conversions against one Monbooru plugin instance.
 type Converter struct {
-	P          *monplug.Plugin
-	Tools      Toolchain
-	JXLEncoder JXLEncoder
-	TempDir    string // base dir for temp files (plugin data dir); "" means os.TempDir
+	P             *monplug.Plugin
+	Tools         Toolchain
+	JXLEncoder    JXLEncoder
+	TempDir       string // base dir for temp files (plugin data dir); "" means os.TempDir
+	MaxMegapixels int    // refuse larger sources and outputs; 0 means no limit
 }
 
 // ImageInfo reads the image record the conversion checks before downloading.
@@ -34,6 +35,8 @@ func (c *Converter) ImageInfo(ctx context.Context, gallery string, id int64) (Im
 }
 
 // Convert downloads the original file, converts it and replaces it in place.
+// A request carrying Info (the record its handler already read) skips the
+// lookup; the file bytes are always inspected, since a record can be stale.
 func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertResult, error) {
 	spec, ok := LookupFormat(req.Target)
 	if !ok {
@@ -45,20 +48,26 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 	}
 	quality = clampQuality(quality)
 
-	info, err := c.ImageInfo(ctx, req.Gallery, req.ImageID)
+	info := ImageInfo{}
+	if req.Info != nil {
+		info = *req.Info
+	} else {
+		var err error
+		info, err = c.ImageInfo(ctx, req.Gallery, req.ImageID)
+		if err != nil {
+			return ConvertResult{}, err
+		}
+	}
+	srcFmt, _ := FormatFromFileType(info.FileType)
+
+	// Everything that can be decided from the record is decided here, so a
+	// skipped or impossible image costs no download.
+	skipReason, err := PlanConversion(info, req, c.MaxMegapixels)
 	if err != nil {
 		return ConvertResult{}, err
 	}
-
-	srcFmt, _ := FormatFromFileType(info.FileType)
-
-	if ok, _ := CheckRecipePolicy(info.SourceType, req.Target, req.AllowRecipeLoss); !ok {
-		return ConvertResult{
-			Skipped: true,
-			Reason:  PolicySkipMessage(info.SourceType, req.Target),
-			From:    srcFmt,
-			To:      req.Target,
-		}, nil
+	if skipReason != "" {
+		return ConvertResult{Skipped: true, Reason: skipReason, From: srcFmt, To: req.Target}, nil
 	}
 
 	resp, err := c.P.Send(ctx, "GET", fmt.Sprintf("/images/%d/file%s", req.ImageID, monplug.In(req.Gallery)), "", nil)
@@ -78,15 +87,21 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 		return ConvertResult{}, errors.New("unsupported image format")
 	}
 
+	// The record's file_type may be stale; the bytes decide.
 	if req.SkipSame && srcFmt == req.Target && req.Width == 0 && req.Height == 0 {
 		return ConvertResult{
 			Skipped: true,
-			Reason:  "already " + spec.Label,
+			Reason:  "Already " + spec.Label + ".",
 			From:    srcFmt,
 			To:      req.Target,
 		}, nil
 	}
 
+	// jxlAnimated answers "not animated" without jxlinfo, which is not good
+	// enough: an animation would be cut to one frame.
+	if srcFmt == FormatJXL && c.Tools.JXLInfo == "" {
+		return ConvertResult{}, errors.New("JPEG XL images need jxlinfo to check for animations; set the tools folder in the plugin settings")
+	}
 	if IsAnimated(ctx, srcFmt, data, c.Tools) {
 		return ConvertResult{}, errors.New("animated images are not supported")
 	}
@@ -94,6 +109,12 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 	meta := ExtractMetadata(srcFmt, data)
 	if meta == nil {
 		meta = &Metadata{}
+	}
+
+	// Pixels that would not come out in the right colours are refused rather
+	// than converted with a silent shift.
+	if ok, reason := CheckColorPolicy(srcFmt, meta); !ok {
+		return ConvertResult{Skipped: true, Reason: reason, From: srcFmt, To: req.Target}, nil
 	}
 
 	var img image.Image
@@ -116,10 +137,29 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 		return ConvertResult{}, fmt.Errorf("unsupported image format %q", srcFmt)
 	}
 
+	// The record's dimensions may be missing or stale: the decoded ones count.
+	dw, dh := img.Bounds().Dx(), img.Bounds().Dy()
+	if _, ok := CheckPixelLimit(dw, dh, c.MaxMegapixels); !ok {
+		return ConvertResult{
+			Skipped: true,
+			Reason:  PixelLimitMessage("source", dw, dh, c.MaxMegapixels),
+			From:    srcFmt,
+			To:      req.Target,
+		}, nil
+	}
+
 	orientation := EXIFOrientation(meta.EXIF)
 	img, ow, oh := OrientImage(img, orientation)
 
 	tw, th := TargetSize(ow, oh, req.Width, req.Height, req.LockRatio)
+	if _, ok := CheckPixelLimit(tw, th, c.MaxMegapixels); !ok {
+		return ConvertResult{
+			Skipped: true,
+			Reason:  PixelLimitMessage("output", tw, th, c.MaxMegapixels),
+			From:    srcFmt,
+			To:      req.Target,
+		}, nil
+	}
 	img = ResizeImage(img, tw, th)
 
 	warnings := PrepareMetadata(meta, req.Target, tw, th)
@@ -289,7 +329,7 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	inPath := filepath.Join(dir, "in.png")
-	pngBytes, err := EncodePNG(img, 0)
+	pngBytes, err := encodePNGTool(img)
 	if err != nil {
 		return nil, err
 	}
@@ -324,60 +364,9 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 
 	var args []string
 	if target == FormatJXL {
-		if jxlKind == JXLEncoderJixel {
-			// jixel-cli accepts -q (100 = lossless) and -e 1..10, cannot
-			// force a container, and takes metadata through its own flags;
-			// --exif/--xmp/--icc-profile make it write a container.
-			args = []string{
-				inPath, outPath,
-				"-q", strconv.Itoa(quality),
-				"-e", "7",
-				"--quiet",
-			}
-			if exifPath != "" {
-				args = append(args, "--exif", exifPath)
-			}
-			if xmpPath != "" {
-				args = append(args, "--xmp", xmpPath)
-			}
-			if iccPath != "" {
-				args = append(args, "--icc-profile", iccPath)
-			}
-		} else {
-			args = []string{
-				inPath, outPath,
-				"-q", strconv.Itoa(quality),
-				"-e", "7",
-				"--container=1",
-				"--compress_boxes=0",
-				"--quiet",
-			}
-			if exifPath != "" {
-				args = append(args, "-x", "exif="+exifPath)
-			}
-			if xmpPath != "" {
-				args = append(args, "-x", "xmp="+xmpPath)
-			}
-			if iccPath != "" {
-				args = append(args, "-x", "icc_pathname="+iccPath)
-			}
-		}
+		args = jxlArgs(jxlKind, inPath, outPath, quality, exifPath, xmpPath, iccPath)
 	} else {
-		if quality >= 100 {
-			args = append(args, "--lossless", "-y", "444")
-		} else {
-			args = append(args, "-q", strconv.Itoa(quality), "-y", "444")
-		}
-		if exifPath != "" {
-			args = append(args, "--exif", exifPath)
-		}
-		if xmpPath != "" {
-			args = append(args, "--xmp", xmpPath)
-		}
-		if iccPath != "" {
-			args = append(args, "--icc", iccPath)
-		}
-		args = append(args, inPath, outPath)
+		args = avifArgs(inPath, outPath, quality, exifPath, xmpPath, iccPath)
 	}
 
 	if _, err := RunTool(ctx, exe, args...); err != nil {
@@ -391,6 +380,62 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 		return nil, fmt.Errorf("encoder produced an empty %s file", target)
 	}
 	return out, nil
+}
+
+// jxlArgs is the command line of the JPEG XL encoder kind for an image in
+// inPath. Reference cjxl is told to write a container (--container=1) with
+// uncompressed boxes so the Exif box stays readable, and takes the raw EXIF/
+// XMP/ICC payloads through -x. jixel-cli accepts the same -q and -e but cannot
+// force a container, and takes the payloads through its own flags
+// (--exif/--xmp/--icc-profile), which make it write one. An empty payload path
+// adds no argument.
+func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmpPath, iccPath string) []string {
+	args := []string{inPath, outPath, "-q", strconv.Itoa(quality), "-e", "7"}
+	if kind == JXLEncoderJixel {
+		args = append(args, "--quiet")
+		if exifPath != "" {
+			args = append(args, "--exif", exifPath)
+		}
+		if xmpPath != "" {
+			args = append(args, "--xmp", xmpPath)
+		}
+		if iccPath != "" {
+			args = append(args, "--icc-profile", iccPath)
+		}
+		return args
+	}
+	args = append(args, "--container=1", "--compress_boxes=0", "--quiet")
+	if exifPath != "" {
+		args = append(args, "-x", "exif="+exifPath)
+	}
+	if xmpPath != "" {
+		args = append(args, "-x", "xmp="+xmpPath)
+	}
+	if iccPath != "" {
+		args = append(args, "-x", "icc_pathname="+iccPath)
+	}
+	return args
+}
+
+// avifArgs is the avifenc command line for an image in inPath: lossless at a
+// quality of 100, 4:4:4 always, then the EXIF/XMP/ICC payloads that exist.
+func avifArgs(inPath, outPath string, quality int, exifPath, xmpPath, iccPath string) []string {
+	var args []string
+	if quality >= 100 {
+		args = append(args, "--lossless", "-y", "444")
+	} else {
+		args = append(args, "-q", strconv.Itoa(quality), "-y", "444")
+	}
+	if exifPath != "" {
+		args = append(args, "--exif", exifPath)
+	}
+	if xmpPath != "" {
+		args = append(args, "--xmp", xmpPath)
+	}
+	if iccPath != "" {
+		args = append(args, "--icc", iccPath)
+	}
+	return append(args, inPath, outPath)
 }
 
 func jxlEncoderMissingError(enc JXLEncoder) error {

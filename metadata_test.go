@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andybalholm/brotli"
 	"github.com/gen2brain/webp"
 )
 
@@ -491,6 +492,83 @@ func TestJXLMetadataReader(t *testing.T) {
 	}
 }
 
+func metaTestBrotli(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := brotli.NewWriter(&buf)
+	if _, err := w.Write(data); err != nil {
+		t.Fatalf("brotli write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("brotli close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func metaTestBrobBox(t *testing.T, inner string, payload []byte) []byte {
+	t.Helper()
+	return metaTestBox("brob", metaTestConcat([]byte(inner), metaTestBrotli(t, payload)))
+}
+
+func TestJXLMetadataBrotli(t *testing.T) {
+	exifRaw := SetEXIFUserComment(nil, "jxl brotli exif comment")
+	exifRaw = SetEXIFASCII(exifRaw, exifTagModel, "prompt:jxl-brotli")
+	xmp := []byte(`<x:xmpmeta>jxl brotli xmp</x:xmpmeta>`)
+	sig := metaTestBox("JXL ", []byte{0x0D, 0x0A, 0x87, 0x0A})
+	ftyp := metaTestBox("ftyp", []byte("jxl \x00\x00\x00\x00jxl "))
+	jxlc := metaTestBox("jxlc", []byte{0xFF, 0x0A, 0x00, 0x00})
+
+	// brob-wrapped Exif with a 4-byte offset and an Exif\0\0 prefix.
+	exifContent := metaTestConcat(metaTestU32(0), []byte("Exif\x00\x00"), exifRaw)
+	container := metaTestConcat(
+		sig, ftyp,
+		metaTestBrobBox(t, "Exif", exifContent),
+		metaTestBrobBox(t, "xml ", xmp),
+		jxlc,
+	)
+	got := ReadJXLMetadata(container)
+	if !bytes.Equal(got.EXIF, exifRaw) {
+		t.Fatalf("JXL brob EXIF mismatch: %q", got.EXIF)
+	}
+	if !bytes.Equal(got.XMP, xmp) {
+		t.Fatalf("JXL brob XMP mismatch: %q", got.XMP)
+	}
+
+	// brob-wrapped Exif with padding and a nonzero offset.
+	padding := []byte{0xAA, 0xBB}
+	exifContent = metaTestConcat(metaTestU32(uint32(len(padding))), padding, exifRaw)
+	container = metaTestConcat(sig, ftyp, metaTestBrobBox(t, "Exif", exifContent))
+	got = ReadJXLMetadata(container)
+	if !bytes.Equal(got.EXIF, exifRaw) {
+		t.Fatalf("JXL brob EXIF (offset) mismatch: %q", got.EXIF)
+	}
+
+	// Malformed brob boxes, unknown inner types and truncated streams are
+	// ignored silently.
+	compressedXMP := metaTestBrotli(t, xmp)
+	badBoxes := [][]byte{
+		metaTestBox("brob", []byte{0x01, 0x02}),
+		metaTestBox("brob", []byte("xml ")),
+		metaTestBox("brob", append([]byte("xml "), 0xFF, 0xFF, 0xFF, 0xFF)),
+		metaTestBox("brob", append([]byte("xml "), compressedXMP[:len(compressedXMP)/2]...)),
+		metaTestBox("brob", append([]byte("junk"), compressedXMP...)),
+		metaTestBox("brob", append([]byte("Exif"), 0xFF, 0xFF, 0xFF, 0xFF)),
+	}
+	for i, bad := range badBoxes {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("ReadJXLMetadata panicked on bad brob %d: %v", i, r)
+				}
+			}()
+			m := ReadJXLMetadata(metaTestConcat(sig, ftyp, bad, jxlc))
+			if len(m.EXIF) != 0 || len(m.XMP) != 0 {
+				t.Fatalf("bad brob %d should be ignored, got EXIF=%d XMP=%d", i, len(m.EXIF), len(m.XMP))
+			}
+		}()
+	}
+}
+
 func metaTestInfeV2(id uint16, typ, name, contentType string) []byte {
 	var c []byte
 	c = append(c, 2, 0, 0, 0) // version 2, flags
@@ -646,6 +724,245 @@ func TestAVIFMetadataSynthetic(t *testing.T) {
 				t.Fatalf("ReadAVIFMetadata returned nil or nil Texts")
 			}
 		}()
+	}
+}
+
+func TestAVIFMetadataNclx(t *testing.T) {
+	ftyp := metaTestBox("ftyp", []byte("avif\x00\x00\x00\x00mif1"))
+	nclx := metaTestConcat(
+		[]byte("nclx"),
+		metaTestU16(9),  // BT.2020 primaries
+		metaTestU16(16), // PQ transfer
+		metaTestU16(9),  // BT.2020 matrix
+		[]byte{0x80},    // full range
+	)
+	iprp := metaTestBox("iprp", metaTestBox("ipco", metaTestBox("colr", nclx)))
+	metaBox := metaTestBox("meta", metaTestConcat([]byte{0, 0, 0, 0}, iprp))
+	got := ReadAVIFMetadata(metaTestConcat(ftyp, metaBox))
+	if got.CICP == nil {
+		t.Fatalf("CICP not parsed")
+	}
+	want := CICP{Primaries: 9, Transfer: 16, Matrix: 9, FullRange: true}
+	if *got.CICP != want {
+		t.Fatalf("CICP = %+v, want %+v", *got.CICP, want)
+	}
+
+	// Limited range and sRGB values.
+	nclx = metaTestConcat(
+		[]byte("nclx"),
+		metaTestU16(1),
+		metaTestU16(13),
+		metaTestU16(1),
+		[]byte{0x00},
+	)
+	iprp = metaTestBox("iprp", metaTestBox("ipco", metaTestBox("colr", nclx)))
+	metaBox = metaTestBox("meta", metaTestConcat([]byte{0, 0, 0, 0}, iprp))
+	got = ReadAVIFMetadata(metaTestConcat(ftyp, metaBox))
+	if got.CICP == nil {
+		t.Fatalf("sRGB CICP not parsed")
+	}
+	want = CICP{Primaries: 1, Transfer: 13, Matrix: 1, FullRange: false}
+	if *got.CICP != want {
+		t.Fatalf("CICP = %+v, want %+v", *got.CICP, want)
+	}
+
+	// A truncated nclx box is ignored.
+	iprp = metaTestBox("iprp", metaTestBox("ipco", metaTestBox("colr", []byte("nclx\x00\x01\x00\x02"))))
+	metaBox = metaTestBox("meta", metaTestConcat([]byte{0, 0, 0, 0}, iprp))
+	got = ReadAVIFMetadata(metaTestConcat(ftyp, metaBox))
+	if got.CICP != nil {
+		t.Fatalf("truncated nclx produced CICP: %+v", *got.CICP)
+	}
+}
+
+func TestCheckColorPolicy(t *testing.T) {
+	icc := []byte("some-icc")
+	cases := []struct {
+		name       string
+		format     Format
+		meta       *Metadata
+		wantOK     bool
+		wantReason string
+	}{
+		{
+			name:       "AVIF non-sRGB without ICC rejected",
+			format:     FormatAVIF,
+			meta:       &Metadata{CICP: &CICP{Primaries: 9, Transfer: 16, Matrix: 9}},
+			wantOK:     false,
+			wantReason: "AVIF color tags (primaries 9, transfer 16) are not sRGB and no ICC profile is embedded",
+		},
+		{
+			name:   "AVIF sRGB accepted",
+			format: FormatAVIF,
+			meta:   &Metadata{CICP: &CICP{Primaries: 1, Transfer: 13, Matrix: 1}},
+			wantOK: true,
+		},
+		{
+			name:   "AVIF unspecified accepted",
+			format: FormatAVIF,
+			meta:   &Metadata{CICP: &CICP{Primaries: 2, Transfer: 2, Matrix: 2}},
+			wantOK: true,
+		},
+		{
+			name:   "AVIF BT.601 transfer accepted",
+			format: FormatAVIF,
+			meta:   &Metadata{CICP: &CICP{Primaries: 1, Transfer: 6}},
+			wantOK: true,
+		},
+		{
+			name:   "AVIF non-sRGB with ICC accepted",
+			format: FormatAVIF,
+			meta:   &Metadata{ICC: icc, CICP: &CICP{Primaries: 9, Transfer: 16}},
+			wantOK: true,
+		},
+		{
+			name:   "non-AVIF accepted",
+			format: FormatPNG,
+			meta:   &Metadata{CICP: &CICP{Primaries: 9, Transfer: 16}},
+			wantOK: true,
+		},
+		{
+			name:   "nil metadata accepted",
+			format: FormatAVIF,
+			meta:   nil,
+			wantOK: true,
+		},
+		{
+			name:   "AVIF without CICP accepted",
+			format: FormatAVIF,
+			meta:   &Metadata{},
+			wantOK: true,
+		},
+		{
+			name:       "AVIF PQ with BT.709 primaries rejected",
+			format:     FormatAVIF,
+			meta:       &Metadata{CICP: &CICP{Primaries: 1, Transfer: 16}},
+			wantOK:     false,
+			wantReason: "AVIF color tags (primaries 1, transfer 16) are not sRGB and no ICC profile is embedded",
+		},
+	}
+	for _, tc := range cases {
+		ok, reason := CheckColorPolicy(tc.format, tc.meta)
+		if ok != tc.wantOK || reason != tc.wantReason {
+			t.Errorf("%s: CheckColorPolicy = (%v, %q), want (%v, %q)", tc.name, ok, reason, tc.wantOK, tc.wantReason)
+		}
+	}
+}
+
+func metaTestICC(space string) []byte {
+	b := make([]byte, 132)
+	copy(b[16:20], space)
+	copy(b[36:40], "acsp")
+	return b
+}
+
+func TestPrepareMetadataICCDrop(t *testing.T) {
+	// CMYK profile is dropped with a warning.
+	cmyk := &Metadata{ICC: metaTestICC("CMYK")}
+	warnings := PrepareMetadata(cmyk, FormatJPEG, 16, 12)
+	if cmyk.ICC != nil {
+		t.Fatalf("CMYK ICC should be dropped, got %d bytes", len(cmyk.ICC))
+	}
+	if len(warnings) != 1 || warnings[0] != "CMYK ICC profile dropped (output is RGB)" {
+		t.Fatalf("warnings = %v, want CMYK drop warning", warnings)
+	}
+
+	// GRAY profile uses its trimmed colour space in the warning.
+	gray := &Metadata{ICC: metaTestICC("GRAY")}
+	warnings = PrepareMetadata(gray, FormatPNG, 16, 12)
+	if gray.ICC != nil {
+		t.Fatalf("GRAY ICC should be dropped")
+	}
+	if len(warnings) != 1 || warnings[0] != "GRAY ICC profile dropped (output is RGB)" {
+		t.Fatalf("warnings = %v, want GRAY drop warning", warnings)
+	}
+
+	// RGB profile is kept.
+	rgbICC := metaTestICC("RGB ")
+	rgb := &Metadata{ICC: rgbICC}
+	warnings = PrepareMetadata(rgb, FormatJPEG, 16, 12)
+	if !bytes.Equal(rgb.ICC, rgbICC) {
+		t.Fatalf("RGB ICC should be kept")
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings for RGB ICC: %v", warnings)
+	}
+
+	// Short/fake and signature-less payloads are kept untouched.
+	fake := []byte("fake-icc-profile")
+	m := &Metadata{ICC: fake}
+	warnings = PrepareMetadata(m, FormatJPEG, 16, 12)
+	if !bytes.Equal(m.ICC, fake) || len(warnings) != 0 {
+		t.Fatalf("fake ICC should be kept: ICC=%q warnings=%v", m.ICC, warnings)
+	}
+	noSig := metaTestICC("CMYK")
+	copy(noSig[36:40], "xxxxxxxx")
+	m = &Metadata{ICC: noSig}
+	warnings = PrepareMetadata(m, FormatJPEG, 16, 12)
+	if !bytes.Equal(m.ICC, noSig) || len(warnings) != 0 {
+		t.Fatalf("invalid-signature ICC should be kept: warnings=%v", warnings)
+	}
+}
+
+func TestWebPMetadataVP8Dimensions(t *testing.T) {
+	le32 := func(v uint32) []byte {
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], v)
+		return b[:]
+	}
+	buildVP8 := func(data []byte) []byte {
+		body := metaTestConcat([]byte("VP8 "), le32(uint32(len(data))), data)
+		return metaTestConcat([]byte("RIFF"), le32(uint32(4+len(body))), []byte("WEBP"), body)
+	}
+	le16 := func(v uint16) []byte {
+		var b [2]byte
+		binary.LittleEndian.PutUint16(b[:], v)
+		return b[:]
+	}
+
+	// Spec layout: 3-byte frame tag, key frame start code at offset 3,
+	// then 14-bit width and height starting at offset 6.
+	vp8 := metaTestConcat([]byte{0x00, 0x00, 0x00}, []byte{0x9D, 0x01, 0x2A}, le16(300), le16(200))
+	out, _, err := WriteWebPMetadata(buildVP8(vp8), &Metadata{XMP: []byte("<x:xmpmeta/>")})
+	if err != nil {
+		t.Fatalf("WriteWebPMetadata VP8: %v", err)
+	}
+	chunks := []struct {
+		fourcc string
+		data   []byte
+	}{}
+	pos := 12
+	for pos+8 <= len(out) {
+		sz := int(binary.LittleEndian.Uint32(out[pos+4 : pos+8]))
+		chunks = append(chunks, struct {
+			fourcc string
+			data   []byte
+		}{string(out[pos : pos+4]), out[pos+8 : pos+8+sz]})
+		pos += 8 + sz
+		if sz%2 == 1 {
+			pos++
+		}
+	}
+	found := false
+	for _, c := range chunks {
+		if c.fourcc != "VP8X" || len(c.data) < 10 {
+			continue
+		}
+		found = true
+		w := 1 + int(uint32(c.data[4])|uint32(c.data[5])<<8|uint32(c.data[6])<<16)
+		h := 1 + int(uint32(c.data[7])|uint32(c.data[8])<<8|uint32(c.data[9])<<16)
+		if w != 300 || h != 200 {
+			t.Fatalf("VP8X dimensions = %dx%d, want 300x200", w, h)
+		}
+	}
+	if !found {
+		t.Fatalf("VP8X chunk not found in output")
+	}
+
+	// A start code at offset 0 with no valid offset-3 start code is rejected.
+	badVP8 := []byte{0x9D, 0x01, 0x2A, 0x00, 0x00, 0x00, 0x10, 0x00, 0x20, 0x00}
+	if _, _, err := WriteWebPMetadata(buildVP8(badVP8), &Metadata{XMP: []byte("<x:xmpmeta/>")}); err == nil {
+		t.Fatalf("expected error for VP8 data without spec start code")
 	}
 }
 

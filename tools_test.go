@@ -6,9 +6,12 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
-	"runtime"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	monplug "github.com/monbooru/registry/sdk/go"
 )
 
 func TestToolsRunToolNonexistent(t *testing.T) {
@@ -21,107 +24,440 @@ func TestToolsRunToolNonexistent(t *testing.T) {
 	}
 }
 
-func TestToolsDiscoverXLConverter(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("XL Converter paths are Windows-only")
+const (
+	bannerReference = "cjxl v0.12.0 a7a9c78\nCopyright (c) the JPEG XL Project"
+	bannerJixel     = "jixel-cli 0.5.16"
+	bannerJXLInfo   = "Usage: jxlinfo.exe [-v] [-h] INPUT"
+	bannerAVIF      = "Version: 1.4.2 (aom [enc/dec]:3.14.1)"
+)
+
+// fakeBinaries stands in for the encoders during one test. Discovery is
+// isolated: no MONBOORU_CONVERTER_TOOLS, an empty PATH and pluginDir as the
+// plugin folder. Each file added with add exists and answers its probe with
+// the given text; counts holds how often each path was run.
+type fakeBinaries struct {
+	banners map[string]string
+	counts  map[string]int
+}
+
+func installFakeTools(t *testing.T, pluginDir string) *fakeBinaries {
+	t.Helper()
+	t.Setenv("MONBOORU_CONVERTER_TOOLS", "")
+	t.Setenv("PATH", "")
+	f := &fakeBinaries{banners: map[string]string{}, counts: map[string]int{}}
+	oldRun, oldExe := runBinary, executableFolder
+	runBinary = func(path, arg string) ([]byte, bool) {
+		f.counts[path]++
+		return []byte(f.banners[filepath.Clean(path)]), true
 	}
-	base := ""
-	for _, candidate := range []string{
-		`C:\Program Files (x86)\XL Converter\_internal\bin\win`,
-		`C:\Program Files\XL Converter\_internal\bin\win`,
-	} {
-		if st, err := os.Stat(candidate); err == nil && st.IsDir() {
-			base = candidate
-			break
+	executableFolder = func() (string, error) {
+		return filepath.Join(pluginDir, "image-converter-go"), nil
+	}
+	t.Cleanup(func() { runBinary, executableFolder = oldRun, oldExe })
+	return f
+}
+
+// candidate is the first path probed for a tool placed as rel in base.
+func candidate(base, rel string) string {
+	return candidatePaths(base, rel)[0]
+}
+
+// add creates an empty tool file at path that answers with text.
+func (f *fakeBinaries) add(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatalf("create %s: %v", path, err)
+	}
+	f.banners[path] = text
+}
+
+// probedOnce fails when any existing tool file was run more than once.
+func (f *fakeBinaries) probedOnce(t *testing.T) {
+	t.Helper()
+	for path, n := range f.counts {
+		if n != 1 {
+			t.Errorf("%s was run %d times, want once", path, n)
 		}
 	}
-	if base == "" {
-		t.Skip("XL Converter is not installed on this machine")
+}
+
+// addToolchain adds a complete toolchain to dir with the given layouts: bare
+// names when sub is "", the libjxl/ and libavif/ subfolders when sub is "sub".
+func (f *fakeBinaries) addToolchain(t *testing.T, dir, layout string) {
+	t.Helper()
+	jxl, avif := dir, dir
+	if layout == "sub" {
+		jxl, avif = filepath.Join(dir, "libjxl"), filepath.Join(dir, "libavif")
+	}
+	f.add(t, candidate(jxl, "cjxl.exe"), bannerReference)
+	f.add(t, candidate(jxl, "djxl.exe"), bannerReference)
+	f.add(t, candidate(jxl, "jxlinfo.exe"), bannerJXLInfo)
+	f.add(t, candidate(avif, "avifenc.exe"), bannerAVIF)
+	f.add(t, candidate(avif, "avifdec.exe"), bannerAVIF)
+}
+
+func TestToolBaseDirs(t *testing.T) {
+	pluginDir := t.TempDir()
+	installFakeTools(t, pluginDir)
+	bin := filepath.Join(pluginDir, "bin")
+
+	t.Setenv("MONBOORU_CONVERTER_TOOLS", "")
+	want := []string{pluginDir, bin}
+	if got := toolBaseDirs("  "); !reflect.DeepEqual(got, want) {
+		t.Fatalf("toolBaseDirs(\"\") = %q, want the plugin folder and its bin: %q", got, want)
 	}
 
-	tools := DiscoverTools("", base)
-	if !tools.HasJXLFor(JXLEncoderAuto) {
-		t.Fatalf("DiscoverTools did not find a usable JXL toolchain: %+v", tools)
-	}
-	if !tools.HasAVIF() {
-		t.Fatalf("DiscoverTools did not find a usable AVIF toolchain: %+v", tools)
-	}
-	if tools.JXLInfo == "" {
-		t.Errorf("DiscoverTools did not find jxlinfo: %+v", tools)
-	}
-	if tools.Jixel == "" {
-		t.Errorf("DiscoverTools did not find jixel-cli: %+v", tools)
+	t.Setenv("MONBOORU_CONVERTER_TOOLS", " E ")
+	want = []string{"E", "T", pluginDir, bin}
+	if got := toolBaseDirs(" T "); !reflect.DeepEqual(got, want) {
+		t.Fatalf("toolBaseDirs = %q, want %q (environment, tools_dir, plugin folder, bin)", got, want)
 	}
 
-	// cjxl must be the reference libjxl build, never jixel-cli.
-	jixelPath := filepath.Join(base, "libjxl", "cjxl.exe")
-	if strings.EqualFold(filepath.Clean(tools.CJXL), filepath.Clean(jixelPath)) {
-		t.Fatalf("DiscoverTools picked libjxl\\cjxl.exe as reference cjxl: %s", tools.CJXL)
+	// A folder named twice is searched once.
+	t.Setenv("MONBOORU_CONVERTER_TOOLS", pluginDir)
+	want = []string{pluginDir, "T", bin}
+	if got := toolBaseDirs("T"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("toolBaseDirs = %q, want %q", got, want)
 	}
-	out, err := RunTool(context.Background(), tools.CJXL, "-V")
+	t.Setenv("MONBOORU_CONVERTER_TOOLS", "")
+	if got := toolBaseDirs(pluginDir); !reflect.DeepEqual(got, []string{pluginDir, bin}) {
+		t.Fatalf("toolBaseDirs(plugin folder) = %q, want %q", got, []string{pluginDir, bin})
+	}
+
+	// No location specific to one machine or one install is scanned.
+	for _, dir := range toolBaseDirs("") {
+		if strings.Contains(dir, "XL Converter") {
+			t.Fatalf("toolBaseDirs hardcodes an install folder: %q", dir)
+		}
+	}
+}
+
+func TestPluginFolder(t *testing.T) {
+	pluginDir := t.TempDir()
+	installFakeTools(t, pluginDir)
+	if got := pluginFolder(); got != pluginDir {
+		t.Fatalf("pluginFolder() = %q, want the executable's folder %q", got, pluginDir)
+	}
+
+	// Without a usable executable path the working directory stands in.
+	old := executableFolder
+	t.Cleanup(func() { executableFolder = old })
+	executableFolder = func() (string, error) { return "", context.Canceled }
+	if got, want := pluginFolder(), mustWd(t); got != want {
+		t.Fatalf("pluginFolder() without an executable = %q, want the working directory %q", got, want)
+	}
+	executableFolder = func() (string, error) { return "plugin", nil }
+	if got, want := pluginFolder(), mustWd(t); got != want {
+		t.Fatalf("pluginFolder() with a bare name = %q, want the working directory %q", got, want)
+	}
+}
+
+func mustWd(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
 	if err != nil {
-		t.Fatalf("RunTool(cjxl -V): %v", err)
+		t.Fatalf("Getwd: %v", err)
 	}
-	text := string(out)
-	if !strings.Contains(strings.ToLower(text), "jpeg xl") {
-		t.Fatalf("cjxl at %s did not identify as JPEG XL: %q", tools.CJXL, text)
-	}
-	if strings.Contains(strings.ToLower(text), "jixel") {
-		t.Fatalf("cjxl at %s is jixel-cli: %q", tools.CJXL, text)
-	}
+	return wd
+}
 
-	if tools.Jixel != "" {
-		out, err = RunTool(context.Background(), tools.Jixel, "-V")
-		if err != nil {
-			t.Fatalf("RunTool(jixel -V): %v", err)
+// TestToolDefinitionsGenericLayouts keeps discovery free of install-specific
+// layouts: only bare names and the libjxl/ and libavif/ subfolders.
+func TestToolDefinitionsGenericLayouts(t *testing.T) {
+	for _, def := range toolDefinitions {
+		for _, rel := range def.cands {
+			bare := !strings.Contains(rel, "/")
+			sub := strings.HasPrefix(rel, "libjxl/") || strings.HasPrefix(rel, "libavif/")
+			if !bare && !sub {
+				t.Errorf("%v candidate %q is neither a bare name nor in libjxl/ or libavif/", def.kind, rel)
+			}
+			if strings.Contains(rel, "libjxl-d") || strings.Contains(rel, "_bak") || !strings.HasSuffix(rel, ".exe") {
+				t.Errorf("%v candidate %q is install-specific", def.kind, rel)
+			}
 		}
-		if !strings.Contains(strings.ToLower(string(out)), "jixel") {
-			t.Fatalf("jixel at %s did not identify as jixel-cli: %q", tools.Jixel, out)
+	}
+	if len(toolDefinitions) != 6 {
+		t.Errorf("toolDefinitions has %d tools, want 6", len(toolDefinitions))
+	}
+}
+
+func TestDiscoverToolsLayouts(t *testing.T) {
+	t.Run("bare names in the plugin folder", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		f.add(t, candidate(pluginDir, "cjxl.exe"), bannerReference)
+		f.add(t, candidate(pluginDir, "jixel-cli.exe"), bannerJixel)
+		f.add(t, candidate(pluginDir, "djxl.exe"), bannerReference)
+		f.add(t, candidate(pluginDir, "jxlinfo.exe"), bannerJXLInfo)
+		f.add(t, candidate(pluginDir, "avifenc.exe"), bannerAVIF)
+		f.add(t, candidate(pluginDir, "avifdec.exe"), bannerAVIF)
+
+		tc := DiscoverTools("")
+		want := Toolchain{
+			CJXL:    candidate(pluginDir, "cjxl.exe"),
+			Jixel:   candidate(pluginDir, "jixel-cli.exe"),
+			DJXL:    candidate(pluginDir, "djxl.exe"),
+			JXLInfo: candidate(pluginDir, "jxlinfo.exe"),
+			AVIFEnc: candidate(pluginDir, "avifenc.exe"),
+			AVIFDec: candidate(pluginDir, "avifdec.exe"),
 		}
+		if tc != want {
+			t.Fatalf("DiscoverTools = %+v, want %+v", tc, want)
+		}
+		if !tc.Ready() {
+			t.Errorf("toolchain %+v is not ready", tc)
+		}
+		if path, kind := tc.JXLEncoderPath(JXLEncoderAuto); path != tc.CJXL || kind != JXLEncoderLibJXL {
+			t.Errorf("auto encoder = %q (%s), want reference %q", path, kind, tc.CJXL)
+		}
+		f.probedOnce(t)
+	})
+
+	t.Run("libjxl and libavif subfolders of tools_dir", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		dir := t.TempDir()
+		f.addToolchain(t, dir, "sub")
+
+		tc := DiscoverTools(dir)
+		if tc.CJXL != candidate(filepath.Join(dir, "libjxl"), "cjxl.exe") ||
+			tc.DJXL != candidate(filepath.Join(dir, "libjxl"), "djxl.exe") ||
+			tc.JXLInfo != candidate(filepath.Join(dir, "libjxl"), "jxlinfo.exe") {
+			t.Errorf("JXL tools = %+v, want the libjxl subfolder of %s", tc, dir)
+		}
+		if tc.AVIFEnc != candidate(filepath.Join(dir, "libavif"), "avifenc.exe") ||
+			tc.AVIFDec != candidate(filepath.Join(dir, "libavif"), "avifdec.exe") {
+			t.Errorf("AVIF tools = %+v, want the libavif subfolder of %s", tc, dir)
+		}
+		if tc.Jixel != "" {
+			t.Errorf("Jixel = %q, want empty: there is no jixel-cli", tc.Jixel)
+		}
+		if !tc.Ready() {
+			t.Errorf("toolchain %+v is not ready", tc)
+		}
+		f.probedOnce(t)
+	})
+
+	t.Run("bin subfolder of the plugin folder", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		f.addToolchain(t, filepath.Join(pluginDir, "bin"), "bare")
+
+		if tc := DiscoverTools(""); !tc.Ready() || tc.JXLInfo == "" {
+			t.Errorf("DiscoverTools = %+v, want the tools of the bin subfolder", tc)
+		}
+		f.probedOnce(t)
+	})
+
+	// cjxl.exe is in both candidate lists: it is probed for reference cjxl,
+	// found to be jixel-cli, and matched again as jixel from the cache.
+	t.Run("one probe for jixel-cli named cjxl.exe", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		dir := t.TempDir()
+		jixelPath := candidate(filepath.Join(dir, "libjxl"), "cjxl.exe")
+		f.add(t, jixelPath, bannerJixel)
+
+		tc := DiscoverTools(dir)
+		if tc.CJXL != "" {
+			t.Errorf("CJXL = %q, want empty: jixel-cli is not reference libjxl", tc.CJXL)
+		}
+		if tc.Jixel != jixelPath {
+			t.Errorf("Jixel = %q, want %q", tc.Jixel, jixelPath)
+		}
+		if n := f.counts[jixelPath]; n != 1 {
+			t.Errorf("%s was run %d times, want once", jixelPath, n)
+		}
+	})
+
+	// A reference cjxl is found as cjxl, then rejected as jixel without being
+	// run again.
+	t.Run("reference cjxl is not jixel", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		dir := t.TempDir()
+		refPath := candidate(dir, "cjxl.exe")
+		f.add(t, refPath, bannerReference)
+
+		tc := DiscoverTools(dir)
+		if tc.CJXL != refPath {
+			t.Errorf("CJXL = %q, want %q", tc.CJXL, refPath)
+		}
+		if tc.Jixel != "" {
+			t.Errorf("Jixel = %q, want empty", tc.Jixel)
+		}
+		if n := f.counts[refPath]; n != 1 {
+			t.Errorf("%s was run %d times, want once", refPath, n)
+		}
+	})
+
+	// MONBOORU_CONVERTER_TOOLS is searched before tools_dir, so each folder
+	// can hold what it has.
+	t.Run("environment folder before tools_dir", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		envDir, dir := t.TempDir(), t.TempDir()
+		t.Setenv("MONBOORU_CONVERTER_TOOLS", envDir)
+		f.add(t, candidate(envDir, "cjxl.exe"), bannerReference)
+		f.add(t, candidate(dir, "cjxl.exe"), bannerReference)
+		f.add(t, candidate(dir, "jixel-cli.exe"), bannerJixel)
+
+		tc := DiscoverTools(dir)
+		if tc.CJXL != candidate(envDir, "cjxl.exe") {
+			t.Errorf("CJXL = %q, want the one of MONBOORU_CONVERTER_TOOLS", tc.CJXL)
+		}
+		if tc.Jixel != candidate(dir, "jixel-cli.exe") {
+			t.Errorf("Jixel = %q, want the one of tools_dir", tc.Jixel)
+		}
+	})
+
+	t.Run("nothing installed", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+
+		if tc := DiscoverTools(t.TempDir()); tc != (Toolchain{}) {
+			t.Errorf("DiscoverTools without tools = %+v, want empty", tc)
+		}
+		if len(f.counts) != 0 {
+			t.Errorf("ran %d binaries, want none", len(f.counts))
+		}
+	})
+
+	// A folder that carries a tool's name is not executed.
+	t.Run("folder named like a tool", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		dir := t.TempDir()
+		if err := os.MkdirAll(candidate(dir, "cjxl.exe"), 0o755); err != nil {
+			t.Fatalf("create folder: %v", err)
+		}
+
+		if tc := DiscoverTools(dir); tc.CJXL != "" || len(f.counts) != 0 {
+			t.Errorf("DiscoverTools = %+v after %d runs, want nothing run", tc, len(f.counts))
+		}
+	})
+}
+
+func TestPluginToolsRescan(t *testing.T) {
+	pluginDir := t.TempDir()
+	f := installFakeTools(t, pluginDir)
+	dir := t.TempDir()
+	// A cjxl.exe that prints nothing is run once per scan and never accepted,
+	// so it counts the scans.
+	refPath := candidate(dir, "cjxl.exe")
+	f.add(t, refPath, "")
+
+	cfg := defaultConfig()
+	p := &plugin{Plugin: &monplug.Plugin{}, toolsDir: dir}
+	p.cfg.Store(&cfg)
+	p.tc.Store(&Toolchain{})
+
+	// The first call scans and finds nothing.
+	if tc := p.tools(); tc.Ready() || p.toolsAt.IsZero() {
+		t.Fatalf("first tools() = %+v at %v, want an incomplete toolchain after a scan", tc, p.toolsAt)
+	}
+	scans := f.counts[refPath]
+	if scans != 1 {
+		t.Fatalf("scanned %d times, want 1", scans)
 	}
 
-	if path, kind := tools.JXLEncoderPath(JXLEncoderAuto); path != tools.CJXL || kind != JXLEncoderLibJXL {
-		t.Errorf("auto encoder = %q (%s), want reference cjxl", path, kind)
-	}
-	if path, kind := tools.JXLEncoderPath(JXLEncoderLibJXL); path != tools.CJXL || kind != JXLEncoderLibJXL {
-		t.Errorf("libjxl encoder = %q (%s), want %q", path, kind, tools.CJXL)
-	}
-	if path, kind := tools.JXLEncoderPath(JXLEncoderJixel); path != tools.Jixel || kind != JXLEncoderJixel {
-		t.Errorf("jixel encoder = %q (%s), want %q", path, kind, tools.Jixel)
+	// Incomplete, but the last scan is recent: no new scan.
+	p.tools()
+	if f.counts[refPath] != scans {
+		t.Fatalf("scanned %d times within the interval, want %d", f.counts[refPath], scans)
 	}
 
-	out, err = RunTool(context.Background(), tools.DJXL, "-V")
-	if err != nil {
-		t.Fatalf("RunTool(djxl -V): %v", err)
+	// The tools are installed, and the interval has passed: the next call
+	// scans and finds them.
+	f.banners[refPath] = bannerReference
+	f.add(t, candidate(dir, "djxl.exe"), bannerReference)
+	f.add(t, candidate(dir, "jxlinfo.exe"), bannerJXLInfo)
+	f.add(t, candidate(dir, "avifenc.exe"), bannerAVIF)
+	f.add(t, candidate(dir, "avifdec.exe"), bannerAVIF)
+	p.toolsAt = time.Now().Add(-2 * toolsRescanInterval)
+	tc := p.tools()
+	if !tc.Ready() || tc.JXLInfo == "" || tc.CJXL != refPath {
+		t.Fatalf("tools() after install = %+v, want the complete toolchain", tc)
 	}
-	if !strings.Contains(strings.ToLower(string(out)), "jpeg xl") {
-		t.Fatalf("djxl at %s did not identify as JPEG XL: %q", tools.DJXL, out)
+	scans = f.counts[refPath]
+
+	// A complete toolchain is not scanned again, however old the scan is.
+	p.toolsAt = time.Now().Add(-2 * toolsRescanInterval)
+	p.tools()
+	if f.counts[refPath] != scans {
+		t.Fatalf("complete toolchain scanned %d times, want %d", f.counts[refPath], scans)
 	}
 
-	if tools.JXLInfo != "" {
-		out, err = RunTool(context.Background(), tools.JXLInfo, "-h")
+	// A settings save scans even when tools_dir did not change.
+	p.refreshTools(dir)
+	if f.counts[refPath] != scans+1 {
+		t.Fatalf("refreshTools scanned %d times, want %d", f.counts[refPath], scans+1)
+	}
+	if p.toolsDir != dir || p.toolsAt.IsZero() {
+		t.Fatalf("refreshTools left toolsDir = %q, toolsAt = %v", p.toolsDir, p.toolsAt)
+	}
+}
+
+// localTools returns the JPEG XL toolchain of the folder that
+// MONBOORU_CONVERTER_TOOLS points to, or skips the test. External-tool tests
+// only run against such a prepared folder, never against whatever a machine
+// happens to have installed.
+func localTools(t *testing.T) Toolchain {
+	t.Helper()
+	if strings.TrimSpace(os.Getenv("MONBOORU_CONVERTER_TOOLS")) == "" {
+		t.Skip("MONBOORU_CONVERTER_TOOLS does not point to a tools folder")
+	}
+	tools := DiscoverTools("")
+	path, _ := tools.JXLEncoderPath(JXLEncoderAuto)
+	if path == "" || tools.DJXL == "" {
+		t.Skip("the folder of MONBOORU_CONVERTER_TOOLS has no JPEG XL encoder or no djxl")
+	}
+	return tools
+}
+
+func TestToolsDiscoverPreparedFolder(t *testing.T) {
+	tools := localTools(t)
+
+	// Every tool that was found answers its probe as expected.
+	checks := []struct {
+		name, path, arg, want string
+	}{
+		{"cjxl", tools.CJXL, "-V", "jpeg xl"},
+		{"jixel-cli", tools.Jixel, "-V", "jixel"},
+		{"djxl", tools.DJXL, "-V", "jpeg xl"},
+		{"jxlinfo", tools.JXLInfo, "-h", "jxlinfo"},
+		{"avifenc", tools.AVIFEnc, "-V", "Version:"},
+		{"avifdec", tools.AVIFDec, "-V", "Version:"},
+	}
+	for _, c := range checks {
+		if c.path == "" {
+			continue
+		}
+		out, err := RunTool(context.Background(), c.path, c.arg)
 		if err != nil && len(out) == 0 {
-			t.Fatalf("RunTool(jxlinfo -h): %v", err)
+			t.Errorf("%s at %s did not answer %s: %v", c.name, c.path, c.arg, err)
+			continue
 		}
-		if !strings.Contains(strings.ToLower(string(out)), "jxlinfo") {
-			t.Fatalf("jxlinfo at %s did not print usage: %q", tools.JXLInfo, out)
+		if !strings.Contains(strings.ToLower(string(out)), strings.ToLower(c.want)) {
+			t.Errorf("%s at %s did not print %q: %q", c.name, c.path, c.want, out)
 		}
 	}
-
-	out, err = RunTool(context.Background(), tools.AVIFEnc, "-V")
-	if err != nil {
-		t.Fatalf("RunTool(avifenc -V): %v", err)
+	// The reference encoder is never jixel-cli.
+	if strings.Contains(strings.ToLower(tools.CJXL), "jixel") {
+		t.Errorf("CJXL = %q, a jixel-cli path", tools.CJXL)
 	}
-	if !strings.Contains(string(out), "Version:") {
-		t.Fatalf("avifenc at %s did not print a version: %q", tools.AVIFEnc, out)
+	if tools.CJXL != "" {
+		if path, kind := tools.JXLEncoderPath(JXLEncoderAuto); path != tools.CJXL || kind != JXLEncoderLibJXL {
+			t.Errorf("auto encoder = %q (%s), want reference %q", path, kind, tools.CJXL)
+		}
+	} else if path, kind := tools.JXLEncoderPath(JXLEncoderAuto); path != tools.Jixel || kind != JXLEncoderJixel {
+		t.Errorf("auto encoder = %q (%s), want jixel-cli %q", path, kind, tools.Jixel)
 	}
-
-	out, err = RunTool(context.Background(), tools.AVIFDec, "-V")
-	if err != nil {
-		t.Fatalf("RunTool(avifdec -V): %v", err)
-	}
-	if !strings.Contains(string(out), "Version:") {
-		t.Fatalf("avifdec at %s did not print a version: %q", tools.AVIFDec, out)
+	if !tools.HasJXLFor(JXLEncoderAuto) {
+		t.Errorf("prepared toolchain %+v cannot convert JPEG XL", tools)
 	}
 }
 
@@ -216,22 +552,63 @@ func TestJXLEncoderParse(t *testing.T) {
 	}
 }
 
-// TestExternalJXLEncodeRoundTrip exercises every installed JPEG XL encoder
-// against djxl, checking metadata and lossless pixels at quality 100.
-func TestExternalJXLEncodeRoundTrip(t *testing.T) {
-	tools := DiscoverTools("", "")
-	if tools.DJXL == "" {
-		t.Skip("djxl is not installed")
+func TestEncoderArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		got  []string
+		want []string
+	}{
+		{
+			"reference cjxl with metadata",
+			jxlArgs(JXLEncoderLibJXL, "in.png", "out.jxl", 90, "exif.bin", "xmp.bin", "icc.bin"),
+			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--container=1", "--compress_boxes=0", "--quiet", "-x", "exif=exif.bin", "-x", "xmp=xmp.bin", "-x", "icc_pathname=icc.bin"},
+		},
+		{
+			"reference cjxl without metadata",
+			jxlArgs(JXLEncoderLibJXL, "in.png", "out.jxl", 100, "", "", ""),
+			[]string{"in.png", "out.jxl", "-q", "100", "-e", "7", "--container=1", "--compress_boxes=0", "--quiet"},
+		},
+		{
+			"jixel-cli with metadata",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "exif.bin", "xmp.bin", "icc.bin"),
+			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet", "--exif", "exif.bin", "--xmp", "xmp.bin", "--icc-profile", "icc.bin"},
+		},
+		{
+			"jixel-cli without metadata",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", ""),
+			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet"},
+		},
+		{
+			"avifenc lossy with metadata",
+			avifArgs("in.png", "out.avif", 90, "exif.bin", "xmp.bin", "icc.bin"),
+			[]string{"-q", "90", "-y", "444", "--exif", "exif.bin", "--xmp", "xmp.bin", "--icc", "icc.bin", "in.png", "out.avif"},
+		},
+		{
+			"avifenc lossless without metadata",
+			avifArgs("in.png", "out.avif", 100, "", "", ""),
+			[]string{"--lossless", "-y", "444", "in.png", "out.avif"},
+		},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if !reflect.DeepEqual(tc.got, tc.want) {
+				t.Fatalf("args = %q, want %q", tc.got, tc.want)
+			}
+		})
+	}
+}
+
+// TestExternalJXLEncodeRoundTrip exercises every JPEG XL encoder of the
+// prepared tools folder against djxl, checking metadata and lossless pixels at
+// quality 100. It needs MONBOORU_CONVERTER_TOOLS to point at that folder.
+func TestExternalJXLEncodeRoundTrip(t *testing.T) {
+	tools := localTools(t)
 	var encoders []JXLEncoder
 	if tools.CJXL != "" {
 		encoders = append(encoders, JXLEncoderLibJXL)
 	}
 	if tools.Jixel != "" {
 		encoders = append(encoders, JXLEncoderJixel)
-	}
-	if len(encoders) == 0 {
-		t.Skip("no JPEG XL encoder is installed")
 	}
 
 	exif := SetEXIFUserComment(nil, "masterpiece\nNegative prompt: lowres\nSteps: 20")

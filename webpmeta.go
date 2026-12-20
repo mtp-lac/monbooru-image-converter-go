@@ -132,11 +132,10 @@ func WriteWebPMetadata(webpData []byte, meta *Metadata) ([]byte, []string, error
 					height = 1 + int((bits>>14)&0x3FFF)
 				}
 			case "VP8 ":
-				// The key frame start code follows a 3-byte frame tag; accept
-				// it at either offset for tolerance with synthetic inputs.
+				// Key frame start code follows the 3-byte frame tag, then
+				// 14-bit width and height in little-endian uint16s.
 				if len(c.data) >= 10 &&
-					((c.data[0] == 0x9D && c.data[1] == 0x01 && c.data[2] == 0x2A) ||
-						(c.data[3] == 0x9D && c.data[4] == 0x01 && c.data[5] == 0x2A)) {
+					c.data[3] == 0x9D && c.data[4] == 0x01 && c.data[5] == 0x2A {
 					width = int(binary.LittleEndian.Uint16(c.data[6:8]) & 0x3FFF)
 					height = int(binary.LittleEndian.Uint16(c.data[8:10]) & 0x3FFF)
 				}

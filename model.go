@@ -70,6 +70,15 @@ type Config struct {
 	AllowRecipeLoss bool
 	ToolsDir        string
 	JXLEncoder      JXLEncoder
+	MaxMegapixels   int // 0 means no limit
+}
+
+// CICP is the colour information from an AVIF nclx box.
+type CICP struct {
+	Primaries uint16
+	Transfer  uint16
+	Matrix    uint16
+	FullRange bool
 }
 
 // Metadata is the format-neutral metadata carried through a conversion. Every
@@ -80,6 +89,7 @@ type Metadata struct {
 	XMP   []byte            // XMP packet
 	IPTC  []byte            // Photoshop IRB payload from JPEG APP13 (best-effort)
 	Texts map[string]string // PNG text chunks: parameters, prompt, workflow and others
+	CICP  *CICP             // AVIF nclx colour tags, when present
 }
 
 // ImageInfo is the subset of GET /api/v1/images/{id} the plugin uses.
@@ -104,6 +114,7 @@ type ConvertRequest struct {
 	LockRatio       bool
 	AllowRecipeLoss bool
 	SkipSame        bool
+	Info            *ImageInfo // optional; handlers pass the record they already read
 }
 
 // ConvertResult reports what happened to one image.

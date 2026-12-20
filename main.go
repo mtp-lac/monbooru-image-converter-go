@@ -13,13 +13,29 @@ import (
 	monplug "github.com/monbooru/registry/sdk/go"
 )
 
+const (
+	// toolsRescanInterval is how long the plugin waits before looking for
+	// tools again when the toolchain is incomplete.
+	toolsRescanInterval = 30 * time.Second
+	// conversionTimeout bounds the conversion of one image in a task.
+	conversionTimeout = 15 * time.Minute
+	// progressInterval is how often a running conversion asks its task whether
+	// it was cancelled.
+	progressInterval = 500 * time.Millisecond
+)
+
+// errConversionTimeout marks a conversion that ran past conversionTimeout.
+var errConversionTimeout = fmt.Errorf("timed out after %dm", int(conversionTimeout/time.Minute))
+
 type plugin struct {
 	*monplug.Plugin
-	cfg      atomic.Pointer[Config]
-	tc       atomic.Pointer[Toolchain]
-	toolsMu  sync.Mutex
+	cfg     atomic.Pointer[Config]
+	tc      atomic.Pointer[Toolchain]
+	toolsMu sync.Mutex
+	// toolsDir and toolsAt are the folder and time of the last scan; guarded
+	// by toolsMu.
 	toolsDir string
-	toolsSet bool
+	toolsAt  time.Time
 }
 
 func main() {
@@ -32,7 +48,7 @@ func main() {
 func newPlugin() *plugin {
 	base := monplug.New()
 	p := &plugin{Plugin: base}
-	defCfg := Config{DefaultFormat: FormatWebP, Quality: 90, SkipSame: true, JXLEncoder: JXLEncoderAuto}
+	defCfg := defaultConfig()
 	defTC := Toolchain{}
 	p.cfg.Store(&defCfg)
 	p.tc.Store(&defTC)
@@ -57,24 +73,57 @@ func (p *plugin) config() Config {
 	return *p.cfg.Load()
 }
 
+// tools returns the cached toolchain. When it is incomplete (a tool the plugin
+// needs is missing, for example because it was installed after the last scan)
+// and the last scan is older than toolsRescanInterval, it scans again: tools
+// put in the folder while the plugin runs are found without a restart. Scans
+// are serialised by toolsMu; refreshTools must not be called while it is held.
 func (p *plugin) tools() Toolchain {
+	if tc := p.tc.Load(); tc != nil && !toolsIncomplete(*tc, p.config().JXLEncoder) {
+		return *tc
+	}
+	p.toolsMu.Lock()
+	defer p.toolsMu.Unlock()
+	// Checked again under the lock: another caller may have just scanned.
+	if tc := p.tc.Load(); tc != nil && time.Since(p.toolsAt) < toolsRescanInterval {
+		return *tc
+	}
+	p.rescanLocked(p.toolsDir)
 	return *p.tc.Load()
 }
 
-func (p *plugin) converter() *Converter {
-	return &Converter{P: p.Plugin, Tools: p.tools(), JXLEncoder: p.config().JXLEncoder, TempDir: p.DataDir}
+// toolsIncomplete reports whether tc lacks a tool the plugin needs: a JPEG XL
+// encoder of the selected kind and djxl, jxlinfo, and both AVIF tools.
+func toolsIncomplete(tc Toolchain, enc JXLEncoder) bool {
+	return !tc.HasJXLFor(enc) || !tc.HasAVIF() || tc.JXLInfo == ""
 }
 
+func (p *plugin) converter() *Converter {
+	cfg := p.config()
+	return &Converter{
+		P:             p.Plugin,
+		Tools:         p.tools(),
+		JXLEncoder:    cfg.JXLEncoder,
+		MaxMegapixels: cfg.MaxMegapixels,
+		TempDir:       p.DataDir,
+	}
+}
+
+// refreshTools scans for tools again. It runs on every settings save, so tools
+// installed since the last scan are found without a restart.
 func (p *plugin) refreshTools(dir string) {
 	p.toolsMu.Lock()
 	defer p.toolsMu.Unlock()
-	if p.toolsSet && dir == p.toolsDir {
-		return
-	}
+	p.rescanLocked(dir)
+}
+
+// rescanLocked discovers the tools for dir and caches them with the time of
+// the scan. The caller holds toolsMu.
+func (p *plugin) rescanLocked(dir string) {
 	p.toolsDir = dir
-	tc := DiscoverTools(p.DataDir, dir)
+	tc := DiscoverTools(dir)
 	p.tc.Store(&tc)
-	p.toolsSet = true
+	p.toolsAt = time.Now()
 }
 
 func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click) (monplug.Reply, error) {
@@ -105,7 +154,8 @@ func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click
 			if err != nil {
 				return monplug.Reply{}, err
 			}
-			if reply, stop := preflightReply(info, reqs[0]); stop {
+			reqs[0].Info = &info
+			if reply, stop := preflightReply(info, reqs[0], cfg.MaxMegapixels); stop {
 				return reply, nil
 			}
 			if ShouldRunSync(info, reqs[0]) {
@@ -134,7 +184,8 @@ func (p *plugin) convertForm(ctx context.Context, click monplug.Click) (monplug.
 	if len(ids) != 1 {
 		return monplug.Reply{Warn: true, Message: "Use the Convert box on a single image."}, nil
 	}
-	req, err := ParseForm(click.Form, p.config())
+	cfg := p.config()
+	req, err := ParseForm(click.Form, cfg)
 	if err != nil {
 		return monplug.Reply{Warn: true, Message: truncateRunes(err.Error(), 200)}, nil
 	}
@@ -145,7 +196,8 @@ func (p *plugin) convertForm(ctx context.Context, click monplug.Click) (monplug.
 	if err != nil {
 		return monplug.Reply{}, err
 	}
-	if reply, stop := preflightReply(info, req); stop {
+	req.Info = &info
+	if reply, stop := preflightReply(info, req, cfg.MaxMegapixels); stop {
 		return reply, nil
 	}
 	if ShouldRunSync(info, req) {
@@ -173,6 +225,7 @@ func (p *plugin) runTask(ctx context.Context, task *monplug.Task, gallery string
 	label := formatName(reqs[0].Target)
 	converted, skipped, failed := 0, 0, 0
 	cancelled := false
+	firstErr, firstSkip, firstWarning := "", "", ""
 	for i, req := range reqs {
 		msg := fmt.Sprintf("%d/%d image #%d → %s", i+1, len(reqs), req.ImageID, label)
 		if err := task.Progress(ctx, i, msg); err != nil {
@@ -182,30 +235,118 @@ func (p *plugin) runTask(ctx context.Context, task *monplug.Task, gallery string
 			}
 			log.Printf("convert progress: %v", err)
 		}
-		res, err := p.converter().Convert(ctx, req)
+
+		res, err, stopped := p.convertTracked(ctx, task, i, msg, req)
+		if stopped {
+			cancelled = true
+			break
+		}
 		if err != nil {
 			log.Printf("convert #%d: %v", req.ImageID, err)
 			failed++
+			if firstErr == "" {
+				firstErr = fmt.Sprintf("#%d: %v", req.ImageID, err)
+			}
 			continue
 		}
 		if res.Skipped {
 			skipped++
+			if firstSkip == "" && res.Reason != "" {
+				firstSkip = fmt.Sprintf("#%d: %s", req.ImageID, res.Reason)
+			}
 			continue
 		}
 		converted++
+		if firstWarning == "" && len(res.Warnings) > 0 {
+			firstWarning = fmt.Sprintf("#%d: %s", req.ImageID, res.Warnings[0])
+		}
 	}
 
-	summary := fmt.Sprintf("converted %d, skipped %d, failed %d to %s", converted, skipped, failed, label)
-	if cancelled {
-		summary = "cancelled: " + summary
-	}
+	summary := taskSummary(converted, skipped, failed, label, cancelled, firstErr, firstSkip, firstWarning)
 	level := monplug.Info
 	if failed != 0 || skipped != 0 || cancelled {
 		level = monplug.Warn
 	}
 	nctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = p.Notice(nctx, level, truncateRunes(summary, 200))
+	_ = p.Notice(nctx, level, summary)
+}
+
+// convertTracked converts one image of a task while watching the task for a
+// cancellation. Convert only hears of one through its context, and a long
+// encode would otherwise run to the end: a goroutine polls the task every
+// progressInterval and cancels the conversion when the user did. stopped
+// reports that the task was cancelled or ended, in which case err is not a
+// failure to count.
+func (p *plugin) convertTracked(ctx context.Context, task *monplug.Task, index int, msg string, req ConvertRequest) (res ConvertResult, err error, stopped bool) {
+	imgCtx, cancel := context.WithTimeout(ctx, conversionTimeout)
+	defer cancel()
+
+	var aborted atomic.Bool
+	pollCtx, endPoll := context.WithCancel(ctx)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		ticker := time.NewTicker(progressInterval)
+		defer ticker.Stop()
+		logged := false
+		for {
+			select {
+			case <-pollCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			if err := task.Progress(pollCtx, index, msg); err != nil {
+				if errors.Is(err, monplug.ErrCancelled) || ctx.Err() != nil {
+					aborted.Store(true)
+					cancel()
+					return
+				}
+				// A monbooru that does not answer just now is no reason to
+				// stop watching; say it once and keep polling.
+				if !logged {
+					log.Printf("convert progress: %v", err)
+					logged = true
+				}
+			}
+		}
+	}()
+
+	res, err = p.converter().Convert(imgCtx, req)
+
+	// Task.Progress is not documented as safe for concurrent use: the poller
+	// is gone before the caller makes its next Progress call.
+	endPoll()
+	<-pollDone
+
+	if aborted.Load() || ctx.Err() != nil {
+		return res, err, true
+	}
+	if err != nil && errors.Is(imgCtx.Err(), context.DeadlineExceeded) {
+		return res, fmt.Errorf("%w: %v", errConversionTimeout, err), false
+	}
+	return res, err, false
+}
+
+// taskSummary is the completion notice of a background conversion: the counts,
+// then the first failure, else the first skip reason, else the first warning,
+// so the user sees why the counts are what they are. A cancelled task says so.
+func taskSummary(converted, skipped, failed int, label string, cancelled bool, firstErr, firstSkip, firstWarning string) string {
+	summary := fmt.Sprintf("converted %d, skipped %d, failed %d to %s", converted, skipped, failed, label)
+	detail := firstErr
+	if detail == "" {
+		detail = firstSkip
+	}
+	if detail == "" {
+		detail = firstWarning
+	}
+	if detail != "" {
+		summary += "; " + detail
+	}
+	if cancelled {
+		summary = "cancelled: " + summary
+	}
+	return truncateRunes(summary, 200)
 }
 
 func replyForResult(res ConvertResult) monplug.Reply {
@@ -220,22 +361,17 @@ func replyForResult(res ConvertResult) monplug.Reply {
 	return monplug.Reply{Message: truncateRunes(msg, 200), Refresh: true}
 }
 
-// preflightReply answers a single-image click that would be skipped, before
-// any background task starts: a recipe-loss skip and a same-format skip must
-// reach the user at once, including for JXL/AVIF targets that always run in
-// the background.
-func preflightReply(info ImageInfo, req ConvertRequest) (monplug.Reply, bool) {
-	spec, ok := LookupFormat(req.Target)
-	if !ok {
-		return monplug.Reply{}, false
+// preflightReply answers a single-image click that would be skipped or cannot
+// run, before any download or background task starts: the reason reaches the
+// user at once, including for JXL/AVIF targets that always run in the
+// background. The second value says whether the click was answered.
+func preflightReply(info ImageInfo, req ConvertRequest, maxMegapixels int) (monplug.Reply, bool) {
+	skipReason, err := PlanConversion(info, req, maxMegapixels)
+	if err != nil {
+		return monplug.Reply{Warn: true, Message: truncateRunes(err.Error(), 200)}, true
 	}
-	if allowed, _ := CheckRecipePolicy(info.SourceType, req.Target, req.AllowRecipeLoss); !allowed {
-		return monplug.Reply{Warn: true, Message: truncateRunes(PolicySkipMessage(info.SourceType, req.Target), 200)}, true
-	}
-	if req.SkipSame && req.Width == 0 && req.Height == 0 {
-		if src, ok := FormatFromFileType(info.FileType); ok && src == req.Target {
-			return monplug.Reply{Warn: true, Message: "Already " + spec.Label + "."}, true
-		}
+	if skipReason != "" {
+		return monplug.Reply{Warn: true, Message: truncateRunes(skipReason, 200)}, true
 	}
 	return monplug.Reply{}, false
 }

@@ -9,17 +9,29 @@ import (
 	monplug "github.com/monbooru/registry/sdk/go"
 )
 
+const (
+	defaultMaxMegapixels = 100       // Config.MaxMegapixels unless the setting says otherwise
+	maxMegapixelsSetting = 1_000_000 // the largest max_megapixels value that is honoured
+)
+
+// defaultConfig is the plugin's configuration before monbooru sends settings.
+func defaultConfig() Config {
+	return Config{
+		DefaultFormat: FormatWebP,
+		Quality:       90,
+		SkipSame:      true,
+		JXLEncoder:    JXLEncoderAuto,
+		MaxMegapixels: defaultMaxMegapixels,
+	}
+}
+
 // ConfigFromSettings resolves the plugin settings sent by monbooru into a
 // Config, falling back to the plugin defaults when a value is missing or
 // outside its allowed range.
 func ConfigFromSettings(s monplug.Settings) Config {
-	cfg := Config{
-		DefaultFormat: FormatWebP,
-		Quality:       90,
-		SkipSame:      true,
-		ToolsDir:      strings.TrimSpace(s.Text("tools_dir")),
-		JXLEncoder:    ParseJXLEncoder(s.Text("jxl_encoder")),
-	}
+	cfg := defaultConfig()
+	cfg.ToolsDir = strings.TrimSpace(s.Text("tools_dir"))
+	cfg.JXLEncoder = ParseJXLEncoder(s.Text("jxl_encoder"))
 	if f, ok := ParseFormat(s.Text("format")); ok {
 		cfg.DefaultFormat = f
 	}
@@ -29,8 +41,24 @@ func ConfigFromSettings(s monplug.Settings) Config {
 	if _, ok := s["skip_same"]; ok {
 		cfg.SkipSame = s.Bool("skip_same")
 	}
+	// 0 turns the pixel limit off. A value that is missing (monbooru sends
+	// null for an int nobody set), not a whole number or out of range keeps
+	// the default instead of turning the limit off by accident.
+	if n, ok := settingInt(s, "max_megapixels"); ok && n >= 0 && n <= maxMegapixelsSetting {
+		cfg.MaxMegapixels = n
+	}
 	cfg.AllowRecipeLoss = s.Bool("allow_recipe_loss")
 	return cfg
+}
+
+// settingInt reads a whole-number setting; ok is false when the value is
+// absent or not a number.
+func settingInt(s monplug.Settings, key string) (int, bool) {
+	v, ok := s[key].(float64)
+	if !ok || v != math.Trunc(v) || v < math.MinInt32 || v > math.MaxInt32 {
+		return 0, false
+	}
+	return int(v), true
 }
 
 // ParseForm validates the values of the Convert box form. Missing int fields
@@ -78,10 +106,9 @@ func ParseForm(form monplug.Settings, cfg Config) (ConvertRequest, error) {
 	}, nil
 }
 
-// RecipeLossFor reports which prompt families Monbooru would stop seeing if an
-// image with sourceType were converted to target.
-func RecipeLossFor(sourceType string, target Format) RecipeLoss {
-	hasA1111, hasComfy := false, false
+// ParseSourceType reports which stored prompt families an image's source_type
+// lists, e.g. "a1111,comfyui" or "none".
+func ParseSourceType(sourceType string) (hasA1111, hasComfy bool) {
 	for _, tok := range strings.Split(sourceType, ",") {
 		switch strings.ToLower(strings.TrimSpace(tok)) {
 		case "a1111":
@@ -90,6 +117,13 @@ func RecipeLossFor(sourceType string, target Format) RecipeLoss {
 			hasComfy = true
 		}
 	}
+	return hasA1111, hasComfy
+}
+
+// RecipeLossFor reports which prompt families Monbooru would stop seeing if an
+// image with sourceType were converted to target.
+func RecipeLossFor(sourceType string, target Format) RecipeLoss {
+	hasA1111, hasComfy := ParseSourceType(sourceType)
 	spec, _ := LookupFormat(target)
 	return RecipeLoss{
 		A1111:   hasA1111 && !spec.KeepsA1111,
@@ -172,6 +206,60 @@ func clampDim(v int) int {
 		return 65535
 	}
 	return v
+}
+
+// CheckPixelLimit reports the number of pixels of a w×h image and whether it
+// stays within maxMP megapixels. A limit of 0 or less turns the check off, and
+// unknown dimensions (0 or less) pass with 0 pixels: the real size is checked
+// again once the image is decoded.
+func CheckPixelLimit(w, h, maxMP int) (pixels int64, ok bool) {
+	if w <= 0 || h <= 0 {
+		return 0, true
+	}
+	pixels = int64(w) * int64(h)
+	if maxMP <= 0 {
+		return pixels, true
+	}
+	return pixels, pixels <= int64(maxMP)*1_000_000
+}
+
+// PixelLimitMessage says that what ("source" or "output") is over the limit.
+func PixelLimitMessage(what string, w, h, maxMP int) string {
+	return fmt.Sprintf("%s is %.1f MP, above the %d MP limit", what, float64(int64(w)*int64(h))/1e6, maxMP)
+}
+
+// PlanConversion decides what a conversion would do before anything is
+// downloaded. It returns the reason the image is skipped, or an error when the
+// request cannot be carried out at all; "" and nil mean it may go on. The
+// checks run in the order the user can act on them: recipe loss, an image
+// already in the target format, a source type the plugin cannot read, then the
+// pixel limit on the source and on the requested output.
+func PlanConversion(info ImageInfo, req ConvertRequest, maxMegapixels int) (skipReason string, err error) {
+	spec, ok := LookupFormat(req.Target)
+	if !ok {
+		return "", fmt.Errorf("unsupported target format %q", req.Target)
+	}
+	if allowed, _ := CheckRecipePolicy(info.SourceType, req.Target, req.AllowRecipeLoss); !allowed {
+		return PolicySkipMessage(info.SourceType, req.Target), nil
+	}
+	if req.SkipSame && req.Width == 0 && req.Height == 0 {
+		if src, ok := FormatFromFileType(info.FileType); ok && src == req.Target {
+			return "Already " + spec.Label + ".", nil
+		}
+	}
+	if ft := strings.TrimSpace(info.FileType); ft != "" {
+		if _, ok := FormatFromFileType(ft); !ok {
+			return "", errors.New("unsupported image format")
+		}
+	}
+	if _, ok := CheckPixelLimit(info.Width, info.Height, maxMegapixels); !ok {
+		return PixelLimitMessage("source", info.Width, info.Height, maxMegapixels), nil
+	}
+	tw, th := TargetSize(info.Width, info.Height, req.Width, req.Height, req.LockRatio)
+	if _, ok := CheckPixelLimit(tw, th, maxMegapixels); !ok {
+		return PixelLimitMessage("output", tw, th, maxMegapixels), nil
+	}
+	return "", nil
 }
 
 // ShouldRunSync reports whether a conversion is small enough and local enough

@@ -103,15 +103,7 @@ func humanBytes(n int64) string {
 }
 
 func sourceTypeLabel(sourceType string) string {
-	hasA1111, hasComfy := false, false
-	for _, tok := range strings.Split(sourceType, ",") {
-		switch strings.ToLower(strings.TrimSpace(tok)) {
-		case "a1111":
-			hasA1111 = true
-		case "comfyui":
-			hasComfy = true
-		}
-	}
+	hasA1111, hasComfy := ParseSourceType(sourceType)
 	switch {
 	case hasA1111 && hasComfy:
 		return "A1111 + ComfyUI"
@@ -124,24 +116,31 @@ func sourceTypeLabel(sourceType string) string {
 	}
 }
 
+// toolsSummary is the encoder line of the Convert box. With no JPEG XL encoder
+// at all in auto mode and no AVIF, it says what is left; in any other case it
+// names the JXL encoder, says whether its decoder is there, then AVIF.
 func toolsSummary(tc Toolchain, enc JXLEncoder) string {
 	path, kind := tc.JXLEncoderPath(enc)
+	hasEncoder := path != ""
+	jxlReady := hasEncoder && tc.DJXL != ""
+	avifReady := tc.HasAVIF()
+
 	var jxl string
 	switch {
-	case path != "" && tc.DJXL != "":
+	case jxlReady:
 		jxl = "JXL (" + kind.Label() + ") ready"
-	case path != "":
+	case hasEncoder:
 		jxl = "JXL (" + kind.Label() + ") encoder ready, djxl missing"
 	case enc != JXLEncoderAuto:
 		jxl = "JXL (" + enc.Label() + ") missing"
 	default:
 		jxl = "JXL missing"
 	}
-	avif := "AVIF ready"
-	if !tc.HasAVIF() {
-		avif = "AVIF missing"
+	avif := "AVIF missing"
+	if avifReady {
+		avif = "AVIF ready"
 	}
-	if jxl == "JXL missing" && avif == "AVIF missing" {
+	if !hasEncoder && enc == JXLEncoderAuto && !avifReady {
 		return "missing (PNG/JPEG/WebP only)"
 	}
 	return jxl + ", " + avif

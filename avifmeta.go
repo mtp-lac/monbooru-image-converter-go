@@ -404,12 +404,23 @@ func ReadAVIFMetadata(data []byte) *Metadata {
 				if cb.typ != "colr" || len(cb.content) < 4 {
 					continue
 				}
-				if string(cb.content[:4]) != "prof" {
-					continue
-				}
-				icc := cb.content[4:]
-				if len(icc) > 0 && len(m.ICC) == 0 {
-					m.ICC = append([]byte(nil), icc...)
+				switch string(cb.content[:4]) {
+				case "prof":
+					icc := cb.content[4:]
+					if len(icc) > 0 && len(m.ICC) == 0 {
+						m.ICC = append([]byte(nil), icc...)
+					}
+				case "nclx":
+					// 4-byte type + 3 big-endian uint16 + 1 range byte.
+					if len(cb.content) >= 11 && m.CICP == nil {
+						c := cb.content
+						m.CICP = &CICP{
+							Primaries: binary.BigEndian.Uint16(c[4:6]),
+							Transfer:  binary.BigEndian.Uint16(c[6:8]),
+							Matrix:    binary.BigEndian.Uint16(c[8:10]),
+							FullRange: c[10]&0x80 != 0,
+						}
+					}
 				}
 			}
 		}
