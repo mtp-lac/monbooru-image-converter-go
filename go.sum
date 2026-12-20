@@ -1,0 +1,8 @@
+github.com/ebitengine/purego v0.10.1 h1:dewVBCBT2GaMu1SrNTYxQhgQBethzfhiwvZiLGP/qyY=
+github.com/ebitengine/purego v0.10.1/go.mod h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLAI0mRfJZTmQ=
+github.com/gen2brain/webp v0.6.4 h1:SUDdmxADOAiPQ+5ylNmuHhuYf2dOi0KgKZHL5vpVCNU=
+github.com/gen2brain/webp v0.6.4/go.mod h1:iGWMaCSw7t3I/Cv9llzEKmpnR36S8lS8VL/ZVjxU0JE=
+github.com/monbooru/registry/sdk/go v0.1.1-0.20261220153844-673405c2bddb h1:/h+kHFvM+AD4JDXCsjotS37YQBrw44kVvBoy+9WT0xU=
+github.com/monbooru/registry/sdk/go v0.1.1-0.20261220153844-673405c2bddb/go.mod h1:Sm2tzFr+pPDdTG5hP4E+P0YUjiL8pNiLQDF3mlXSSls=
+golang.org/x/image v0.48.0 h1:1AvuPcuoOTJpA7s4VZ5umrb90T3So0rkB/bSGmxkxik=
+golang.org/x/image v0.48.0/go.mod h1:mmtg64iqJKGqEgy+r13dfybl85tmxUd2lMnmaiSdWYY=

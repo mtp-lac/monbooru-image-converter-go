@@ -1,0 +1,136 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	monplug "github.com/monbooru/registry/sdk/go"
+)
+
+// panel renders the Convert box for one image. monbooru waits 2 s for it.
+func (p *plugin) panel(r *http.Request) (*monplug.Panel, error) {
+	gallery := r.PathValue("gallery")
+	id, err := strconv.ParseInt(r.PathValue("image_id"), 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	info, err := p.converter().ImageInfo(r.Context(), gallery, id)
+	if err != nil {
+		notText := truncateRunes("Could not read this image: "+err.Error(), 200)
+		return monplug.Blocks(monplug.Notice(monplug.Warn, notText)), nil
+	}
+	cfg := p.config()
+	blocks := []monplug.Block{
+		monplug.Text(fmt.Sprintf("Convert image #%d to another format. Tags, sources, collections, relations and annotations stay in Monbooru.", id)),
+		monplug.Pair("Current", formatLabelFromFileType(info.FileType)+" · "+dimsLabel(info.Width, info.Height)+" · "+humanBytes(info.FileSize)),
+		monplug.Pair("Stored prompts", sourceTypeLabel(info.SourceType)),
+		monplug.Pair("Encoders", toolsSummary(p.tools())),
+		monplug.Notice(monplug.Info, "PNG and WebP keep SD + ComfyUI prompts; JPEG keeps SD only; JPEG XL and AVIF keep neither in Monbooru."),
+		monplug.Form("Convert", "/convert",
+			monplug.Field{Key: "format", Type: "choice", Label: "Format", Choices: []string{"webp", "jpeg", "png", "jxl", "avif"}, Value: string(cfg.DefaultFormat)},
+			monplug.Field{Key: "quality", Type: "int", Label: "Quality (1-100)", Value: cfg.Quality},
+			monplug.Field{Key: "width", Type: "int", Label: "Width (0 = keep)"},
+			monplug.Field{Key: "height", Type: "int", Label: "Height (0 = keep)"},
+			monplug.Field{Key: "ratio", Type: "bool", Label: "Lock aspect ratio", Value: true},
+			monplug.Field{Key: "allow_recipe_loss", Type: "bool", Label: "Allow recipe loss", Hint: "Needed when the target format drops stored SD/ComfyUI prompts."},
+		),
+	}
+	return &monplug.Panel{Blocks: blocks}, nil
+}
+
+// status reports whether the external JPEG XL and AVIF tools are available.
+func (p *plugin) status() (string, string) {
+	tc := p.tools()
+	switch {
+	case tc.Ready():
+		return monplug.OK, "encoders ready"
+	case tc.HasJXL():
+		return monplug.Warn, "AVIF tools missing"
+	case tc.HasAVIF():
+		return monplug.Warn, "JXL tools missing"
+	default:
+		return monplug.Warn, "JXL/AVIF tools missing"
+	}
+}
+
+// formatLabelFromFileType maps Monbooru's file_type to a display label.
+func formatLabelFromFileType(fileType string) string {
+	if f, ok := FormatFromFileType(fileType); ok {
+		if spec, ok := LookupFormat(f); ok && spec.Label != "" {
+			return spec.Label
+		}
+	}
+	return strings.ToUpper(fileType)
+}
+
+func dimsLabel(w, h int) string {
+	if w <= 0 || h <= 0 {
+		return "?"
+	}
+	return fmt.Sprintf("%d×%d", w, h)
+}
+
+func humanBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	v := float64(n)
+	units := []string{"KB", "MB", "GB"}
+	unit := "KB"
+	for _, u := range units {
+		v /= 1024
+		unit = u
+		if v < 1024 {
+			break
+		}
+	}
+	return fmt.Sprintf("%.1f %s", v, unit)
+}
+
+func sourceTypeLabel(sourceType string) string {
+	hasA1111, hasComfy := false, false
+	for _, tok := range strings.Split(sourceType, ",") {
+		switch strings.ToLower(strings.TrimSpace(tok)) {
+		case "a1111":
+			hasA1111 = true
+		case "comfyui":
+			hasComfy = true
+		}
+	}
+	switch {
+	case hasA1111 && hasComfy:
+		return "A1111 + ComfyUI"
+	case hasA1111:
+		return "A1111"
+	case hasComfy:
+		return "ComfyUI"
+	default:
+		return "none"
+	}
+}
+
+func toolsSummary(tc Toolchain) string {
+	switch {
+	case tc.Ready():
+		return "JXL + AVIF ready"
+	case tc.HasJXL():
+		return "JXL ready, AVIF missing"
+	case tc.HasAVIF():
+		return "AVIF ready, JXL missing"
+	default:
+		return "missing (PNG/JPEG/WebP only)"
+	}
+}
+
+func truncateRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}

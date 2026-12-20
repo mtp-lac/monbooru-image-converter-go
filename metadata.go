@@ -1,0 +1,197 @@
+package main
+
+import "strings"
+
+const (
+	metaKeyParameters = "parameters"
+	metaKeyPrompt     = "prompt"
+	metaKeyWorkflow   = "workflow"
+	metaKeyXMP        = "XML:com.adobe.xmp"
+)
+
+// ExtractMetadata reads whatever metadata is available from an encoded image.
+// It never returns nil and always provides a non-nil Texts map.
+func ExtractMetadata(format Format, data []byte) *Metadata {
+	var m *Metadata
+	switch format {
+	case FormatPNG:
+		m = ReadPNGMetadata(data)
+	case FormatJPEG:
+		m = ReadJPEGMetadata(data)
+	case FormatWebP:
+		m = ReadWebPMetadata(data)
+	case FormatJXL:
+		m = ReadJXLMetadata(data)
+	case FormatAVIF:
+		m = ReadAVIFMetadata(data)
+	default:
+		m = &Metadata{}
+	}
+	if m == nil {
+		m = &Metadata{}
+	}
+	if m.Texts == nil {
+		m.Texts = map[string]string{}
+	}
+	return m
+}
+
+// A1111Text returns the A1111 parameters text from the PNG text chunk or the
+// EXIF UserComment (only when it looks like an A1111 payload).
+func (m *Metadata) A1111Text() string {
+	if m == nil {
+		return ""
+	}
+	if t := m.Texts[metaKeyParameters]; t != "" {
+		return t
+	}
+	if uc := EXIFUserComment(m.EXIF); looksLikeA1111(uc) {
+		return uc
+	}
+	return ""
+}
+
+func looksLikeA1111(s string) bool {
+	if s == "" {
+		return false
+	}
+	if strings.Contains(s, "Negative prompt:") {
+		return true
+	}
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Steps:") {
+			return true
+		}
+	}
+	return false
+}
+
+// ComfyPromptText returns the ComfyUI prompt from the PNG text chunk or from
+// EXIF Model with the "prompt:" prefix.
+func (m *Metadata) ComfyPromptText() string {
+	if m == nil {
+		return ""
+	}
+	if t := m.Texts[metaKeyPrompt]; t != "" {
+		return t
+	}
+	s := EXIFASCII(m.EXIF, exifTagModel)
+	if strings.HasPrefix(s, "prompt:") {
+		return strings.TrimPrefix(s, "prompt:")
+	}
+	return ""
+}
+
+// ComfyWorkflowText returns the ComfyUI workflow from the PNG text chunk or from
+// EXIF Make with the "workflow:" prefix.
+func (m *Metadata) ComfyWorkflowText() string {
+	if m == nil {
+		return ""
+	}
+	if t := m.Texts[metaKeyWorkflow]; t != "" {
+		return t
+	}
+	s := EXIFASCII(m.EXIF, exifTagMake)
+	if strings.HasPrefix(s, "workflow:") {
+		return strings.TrimPrefix(s, "workflow:")
+	}
+	return ""
+}
+
+// HasA1111 reports whether an A1111 prompt recipe is present.
+func (m *Metadata) HasA1111() bool { return m.A1111Text() != "" }
+
+// HasComfyUI reports whether a ComfyUI prompt or workflow is present.
+func (m *Metadata) HasComfyUI() bool {
+	return m.ComfyPromptText() != "" || m.ComfyWorkflowText() != ""
+}
+
+// SyncRecipesForTarget makes recipe metadata available in the forms the target
+// format supports: text chunks for PNG, and EXIF UserComment/Make/Model for
+// every other format.
+func (m *Metadata) SyncRecipesForTarget(target Format) {
+	if m == nil {
+		return
+	}
+	if m.Texts == nil {
+		m.Texts = map[string]string{}
+	}
+	a1111 := m.A1111Text()
+	prompt := m.ComfyPromptText()
+	workflow := m.ComfyWorkflowText()
+
+	if a1111 != "" {
+		m.Texts[metaKeyParameters] = a1111
+	}
+	if prompt != "" {
+		m.Texts[metaKeyPrompt] = prompt
+	}
+	if workflow != "" {
+		m.Texts[metaKeyWorkflow] = workflow
+	}
+
+	if target == FormatPNG {
+		return
+	}
+	if a1111 != "" {
+		m.EXIF = SetEXIFUserComment(m.EXIF, a1111)
+	}
+	if prompt != "" {
+		m.EXIF = SetEXIFASCII(m.EXIF, exifTagModel, "prompt:"+prompt)
+	}
+	if workflow != "" {
+		m.EXIF = SetEXIFASCII(m.EXIF, exifTagMake, "workflow:"+workflow)
+	}
+}
+
+// PrepareMetadata prepares a Metadata struct for writing into target at the
+// given output dimensions and returns human-readable warnings about fields the
+// target cannot carry.
+func PrepareMetadata(meta *Metadata, target Format, width, height int) []string {
+	if meta == nil {
+		return nil
+	}
+	meta.SyncRecipesForTarget(target)
+	if len(meta.EXIF) > 0 {
+		meta.EXIF = NormalizeEXIF(meta.EXIF, width, height)
+	}
+	var warnings []string
+	addWarning := func(w string) {
+		for _, x := range warnings {
+			if x == w {
+				return
+			}
+		}
+		warnings = append(warnings, w)
+	}
+	if len(meta.IPTC) > 0 && target != FormatJPEG {
+		addWarning("IPTC/Photoshop metadata is kept only in JPEG")
+	}
+	if target != FormatPNG {
+		for k := range meta.Texts {
+			if k == metaKeyParameters || k == metaKeyPrompt || k == metaKeyWorkflow || k == metaKeyXMP {
+				continue
+			}
+			addWarning("extra PNG text chunks are kept only in PNG")
+			break
+		}
+	}
+	return warnings
+}
+
+// WriteMetadata embeds metadata into an encoded image. JXL and AVIF rely on
+// their external encoders for metadata embedding, so they are returned as-is.
+func WriteMetadata(format Format, data []byte, meta *Metadata) ([]byte, []string, error) {
+	switch format {
+	case FormatPNG:
+		return WritePNGMetadata(data, meta)
+	case FormatJPEG:
+		return WriteJPEGMetadata(data, meta)
+	case FormatWebP:
+		return WriteWebPMetadata(data, meta)
+	case FormatJXL, FormatAVIF:
+		return data, nil, nil
+	default:
+		return data, nil, nil
+	}
+}

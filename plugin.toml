@@ -1,0 +1,132 @@
+contract        = 2
+version         = "1.0.0"
+description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata."
+command         = "./image-converter-go"
+command_windows = "./image-converter-go.exe"
+
+grants = ["read", "write"]
+
+[[slot]]
+id    = "panel"
+slot  = "detail-panel"
+label = "Convert"
+media = "image"
+path  = "/panel/{gallery}/{image_id}"
+
+[[slot]]
+id    = "to-webp"
+slot  = "detail-actions"
+label = "→ WebP"
+mode  = "relay"
+media = "image"
+path  = "/convert/webp"
+
+[[slot]]
+id    = "to-jpeg"
+slot  = "detail-actions"
+label = "→ JPEG"
+mode  = "relay"
+media = "image"
+path  = "/convert/jpeg"
+
+[[slot]]
+id    = "to-png"
+slot  = "detail-actions"
+label = "→ PNG"
+mode  = "relay"
+media = "image"
+path  = "/convert/png"
+
+[[slot]]
+id    = "to-jxl"
+slot  = "detail-actions"
+label = "→ JPEG XL"
+mode  = "relay"
+media = "image"
+path  = "/convert/jxl"
+
+[[slot]]
+id    = "to-avif"
+slot  = "detail-actions"
+label = "→ AVIF"
+mode  = "relay"
+media = "image"
+path  = "/convert/avif"
+
+[[slot]]
+id    = "batch-webp"
+slot  = "batch-bar"
+label = "→ WebP"
+mode  = "relay"
+media = "image"
+path  = "/convert/webp"
+
+[[slot]]
+id    = "batch-jpeg"
+slot  = "batch-bar"
+label = "→ JPEG"
+mode  = "relay"
+media = "image"
+path  = "/convert/jpeg"
+
+[[slot]]
+id    = "batch-png"
+slot  = "batch-bar"
+label = "→ PNG"
+mode  = "relay"
+media = "image"
+path  = "/convert/png"
+
+[[slot]]
+id    = "batch-jxl"
+slot  = "batch-bar"
+label = "→ JPEG XL"
+mode  = "relay"
+media = "image"
+path  = "/convert/jxl"
+
+[[slot]]
+id    = "batch-avif"
+slot  = "batch-bar"
+label = "→ AVIF"
+mode  = "relay"
+media = "image"
+path  = "/convert/avif"
+
+[[slot]]
+id    = "status"
+slot  = "status"
+path  = "/status"
+
+[settings.format]
+type    = "choice"
+label   = "Default format"
+hint    = "Used by the Convert box when it opens."
+default = "webp"
+choices = ["webp", "jpeg", "png", "jxl", "avif"]
+
+[settings.quality]
+type    = "int"
+label   = "Quality (1-100)"
+hint    = "JPEG/WebP/JXL/AVIF quality. 100 is lossless where the format allows."
+default = 90
+min     = 1
+max     = 100
+
+[settings.skip_same]
+type    = "bool"
+label   = "Skip same format"
+hint    = "Skip an image already in the target format when no resize is asked."
+default = true
+
+[settings.allow_recipe_loss]
+type    = "bool"
+label   = "Allow recipe loss (batch)"
+hint    = "Let batch buttons drop SD/ComfyUI prompts that Monbooru cannot read back."
+default = false
+
+[settings.tools_dir]
+type    = "text"
+label   = "Encoder tools folder"
+hint    = "Folder holding libjxl/ and libavif/ (optional). Empty tries XL Converter's path and PATH."
+default = ""
