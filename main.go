@@ -105,11 +105,12 @@ func (p *plugin) converter() *Converter {
 		cfg, tc = st.cfg, st.tc
 	}
 	return &Converter{
-		P:             p.Plugin,
-		Tools:         tc,
-		JXLEncoder:    cfg.JXLEncoder,
-		MaxMegapixels: cfg.MaxMegapixels,
-		TempDir:       p.DataDir,
+		P:                   p.Plugin,
+		Tools:               tc,
+		JXLEncoder:          cfg.JXLEncoder,
+		MaxMegapixels:       cfg.MaxMegapixels,
+		TempDir:             p.DataDir,
+		DisableLosslessJPEG: !cfg.LosslessJPEG,
 	}
 }
 
@@ -374,7 +375,12 @@ func replyForResult(res ConvertResult) monplug.Reply {
 		return monplug.Reply{Warn: true, Message: truncateRunes(res.Reason, 200)}
 	}
 	label := formatName(res.To)
-	msg := fmt.Sprintf("Converted to %s (%d×%d).", label, res.Width, res.Height)
+	var msg string
+	if res.Lossless {
+		msg = fmt.Sprintf("Losslessly converted to %s (%d×%d).", label, res.Width, res.Height)
+	} else {
+		msg = fmt.Sprintf("Converted to %s (%d×%d).", label, res.Width, res.Height)
+	}
 	if len(res.Warnings) > 0 {
 		msg += " " + strings.Join(res.Warnings, "; ")
 	}

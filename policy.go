@@ -20,6 +20,7 @@ func defaultConfig() Config {
 		DefaultFormat: FormatWebP,
 		Quality:       90,
 		SkipSame:      true,
+		LosslessJPEG:  true,
 		JXLEncoder:    JXLEncoderAuto,
 		MaxMegapixels: defaultMaxMegapixels,
 	}
@@ -40,6 +41,9 @@ func ConfigFromSettings(s monplug.Settings) Config {
 	}
 	if v, ok := s["skip_same"].(bool); ok {
 		cfg.SkipSame = v
+	}
+	if v, ok := s["lossless_jpeg"].(bool); ok {
+		cfg.LosslessJPEG = v
 	}
 	// 0 turns the pixel limit off. A value that is missing (monbooru sends
 	// null for an int nobody set), not a whole number or out of range keeps

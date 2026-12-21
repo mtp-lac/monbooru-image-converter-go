@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"io"
 	"mime/multipart"
 	"os"
@@ -16,13 +17,19 @@ import (
 	monplug "github.com/monbooru/registry/sdk/go"
 )
 
+const (
+	losslessJPEGFallbackWarning        = "Lossless JPEG transcode unavailable; re-encoded pixels."
+	losslessReconstructFallbackWarning = "Lossless JPEG reconstruction failed; re-encoded pixels."
+)
+
 // Converter runs conversions against one Monbooru plugin instance.
 type Converter struct {
-	P             *monplug.Plugin
-	Tools         Toolchain
-	JXLEncoder    JXLEncoder
-	TempDir       string // base dir for temp files (plugin data dir); "" means os.TempDir
-	MaxMegapixels int    // refuse larger sources and outputs; 0 means no limit
+	P                   *monplug.Plugin
+	Tools               Toolchain
+	JXLEncoder          JXLEncoder
+	TempDir             string // base dir for temp files (plugin data dir); "" means os.TempDir
+	MaxMegapixels       int    // refuse larger sources and outputs; 0 means no limit
+	DisableLosslessJPEG bool   // re-encode pixels instead of lossless JPEG <-> JXL
 }
 
 // ImageInfo reads the image record the conversion checks before downloading.
@@ -105,6 +112,76 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 		return ConvertResult{}, errors.New("animated images are not supported")
 	}
 
+	// Lossless JPEG <-> JXL runs before any pixel decode or metadata rewrite:
+	// the original JPEG bitstream, including all of its metadata segments, is
+	// carried through unchanged. Any failure falls back to the pixel pipeline.
+	var losslessWarnings []string
+	if !c.DisableLosslessJPEG {
+		switch {
+		case srcFmt == FormatJPEG && req.Target == FormatJXL && req.Width == 0 && req.Height == 0:
+			cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
+			if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+				// Go could not read trustworthy dimensions (for example a DNL
+				// height supplied after SOS). Leave the file to the pixel path,
+				// which decodes the real dimensions or reports the decode error.
+				losslessWarnings = append(losslessWarnings, losslessJPEGFallbackWarning)
+				break
+			}
+			w, h := cfg.Width, cfg.Height
+			if _, ok := CheckPixelLimit(w, h, c.MaxMegapixels); !ok {
+				return ConvertResult{
+					Skipped: true,
+					Reason:  PixelLimitMessage("source", w, h, c.MaxMegapixels),
+					From:    srcFmt,
+					To:      req.Target,
+				}, nil
+			}
+			out, err := c.transcodeJPEGToJXL(ctx, data)
+			if err != nil {
+				losslessWarnings = append(losslessWarnings, losslessJPEGFallbackWarning)
+				break
+			}
+			var warnings []string
+			if err := c.replaceFile(ctx, req.Gallery, req.ImageID, spec, out, &warnings); err != nil {
+				return ConvertResult{}, err
+			}
+			return ConvertResult{
+				From:     FormatJPEG,
+				To:       FormatJXL,
+				Width:    w,
+				Height:   h,
+				Lossless: true,
+				Warnings: warnings,
+			}, nil
+		case srcFmt == FormatJXL && req.Target == FormatJPEG && req.Width == 0 && req.Height == 0 && jxlHasJPEGReconstruction(data):
+			out, w, h, err := c.reconstructJPEGFromJXL(ctx, data)
+			if err != nil {
+				losslessWarnings = append(losslessWarnings, losslessReconstructFallbackWarning)
+				break
+			}
+			if _, ok := CheckPixelLimit(w, h, c.MaxMegapixels); !ok {
+				return ConvertResult{
+					Skipped: true,
+					Reason:  PixelLimitMessage("source", w, h, c.MaxMegapixels),
+					From:    srcFmt,
+					To:      req.Target,
+				}, nil
+			}
+			var warnings []string
+			if err := c.replaceFile(ctx, req.Gallery, req.ImageID, spec, out, &warnings); err != nil {
+				return ConvertResult{}, err
+			}
+			return ConvertResult{
+				From:     FormatJXL,
+				To:       FormatJPEG,
+				Width:    w,
+				Height:   h,
+				Lossless: true,
+				Warnings: warnings,
+			}, nil
+		}
+	}
+
 	meta := ExtractMetadata(srcFmt, data)
 	if meta == nil {
 		meta = &Metadata{}
@@ -181,6 +258,9 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 		}
 		warnings = append(warnings, w2...)
 	}
+	// The fallback reason explains why the requested lossless path did not
+	// run, so it leads the warnings a task summary shows first.
+	warnings = append(append([]string(nil), losslessWarnings...), warnings...)
 
 	if err := c.replaceFile(ctx, req.Gallery, req.ImageID, spec, out, &warnings); err != nil {
 		return ConvertResult{}, err
@@ -381,6 +461,98 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 		return nil, fmt.Errorf("encoder produced an empty %s file", target)
 	}
 	return out, nil
+}
+
+// transcodeJPEGToJXL hands the raw JPEG bytes to the selected encoder, which
+// stores the original JPEG bitstream (including its metadata segments) in the
+// JXL container's jbrd box. The original metadata is carried automatically by
+// the reconstruction data, so no metadata flags may be passed.
+func (c *Converter) transcodeJPEGToJXL(ctx context.Context, data []byte) ([]byte, error) {
+	path, kind := c.Tools.JXLEncoderPath(c.JXLEncoder)
+	if path == "" {
+		return nil, jxlEncoderMissingError(c.JXLEncoder)
+	}
+	dir, err := os.MkdirTemp(c.TempDir, "convert-lossless-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	inPath := filepath.Join(dir, "in.jpg")
+	outPath := filepath.Join(dir, "out.jxl")
+	if err := os.WriteFile(inPath, data, 0o600); err != nil {
+		return nil, err
+	}
+	if _, err := RunTool(ctx, path, jxlLosslessJPEGArgs(kind, inPath, outPath)...); err != nil {
+		return nil, err
+	}
+	out, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, fmt.Errorf("encoder wrote no output: %w", err)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("encoder produced an empty JPEG XL file")
+	}
+	if got, ok := DetectFormat(out); !ok || got != FormatJXL {
+		return nil, errors.New("encoder did not produce a JPEG XL file")
+	}
+	if !jxlHasJPEGReconstruction(out) {
+		return nil, errors.New("encoded JPEG XL has no JPEG reconstruction data")
+	}
+	return out, nil
+}
+
+// reconstructJPEGFromJXL restores the original JPEG bitstream from a JXL
+// container's jbrd box through djxl -J. It returns the reconstructed JPEG and
+// its dimensions.
+func (c *Converter) reconstructJPEGFromJXL(ctx context.Context, data []byte) ([]byte, int, int, error) {
+	if c.Tools.DJXL == "" {
+		return nil, 0, 0, errors.New("JPEG XL images need djxl; put it in the plugin folder or set the tools folder in the plugin settings")
+	}
+	dir, err := os.MkdirTemp(c.TempDir, "convert-lossless-*")
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	inPath := filepath.Join(dir, "in.jxl")
+	outPath := filepath.Join(dir, "out.jpg")
+	if err := os.WriteFile(inPath, data, 0o600); err != nil {
+		return nil, 0, 0, err
+	}
+	if _, err := RunTool(ctx, c.Tools.DJXL, inPath, outPath, "-J", "--quiet"); err != nil {
+		return nil, 0, 0, err
+	}
+	out, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("decoder wrote no output: %w", err)
+	}
+	if len(out) == 0 {
+		return nil, 0, 0, errors.New("decoder produced an empty JPEG file")
+	}
+	if got, ok := DetectFormat(out); !ok || got != FormatJPEG {
+		return nil, 0, 0, errors.New("decoder did not produce a JPEG file")
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(out))
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("decode JPEG: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, 0, 0, errors.New("reconstructed JPEG has no dimensions")
+	}
+	return out, cfg.Width, cfg.Height, nil
+}
+
+// jxlLosslessJPEGArgs is the command line of the JPEG XL encoder kind for a
+// lossless JPEG transcode: quality is ignored (no -q) and the original JPEG
+// metadata is carried by the reconstruction data, so no metadata flags are
+// passed. Reference cjxl writes a container with uncompressed boxes; jixel-cli
+// writes a container on its own.
+func jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string) []string {
+	if kind == JXLEncoderJixel {
+		return []string{inPath, outPath, "-e", "7", "-j", "1", "--quiet"}
+	}
+	return []string{inPath, outPath, "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"}
 }
 
 // jxlArgs is the command line of the JPEG XL encoder kind for an image in

@@ -1,6 +1,6 @@
 contract        = 2
-version         = "1.1.0"
-description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata."
+version         = "1.2.0"
+description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata, with lossless JPEG ↔ JXL transcoding."
 command         = "./image-converter-go"
 command_windows = "./image-converter-go.exe"
 
@@ -108,7 +108,7 @@ choices = ["webp", "jpeg", "png", "jxl", "avif"]
 [settings.quality]
 type    = "int"
 label   = "Quality (1-100)"
-hint    = "JPEG/WebP/JXL/AVIF quality. 100 is lossless where the format allows."
+hint    = "JPEG/WebP/JXL/AVIF quality. 100 is lossless where the format allows. Ignored for lossless JPEG ↔ JXL without resizing."
 default = 90
 min     = 1
 max     = 100
@@ -131,6 +131,12 @@ label   = "JPEG XL encoder"
 hint    = "auto prefers reference libjxl (cjxl) and falls back to jixel-cli. Decoding still uses djxl."
 default = "auto"
 choices = ["auto", "libjxl", "jixel"]
+
+[settings.lossless_jpeg]
+type    = "bool"
+label   = "Lossless JPEG ↔ JXL"
+hint    = "JPEG → JPEG XL with no resize is lossless (quality ignored); JXL → JPEG restores the original JPEG when possible. Resizing or unsupported JPEGs re-encode pixels; disable to always re-encode."
+default = true
 
 [settings.max_megapixels]
 type    = "int"

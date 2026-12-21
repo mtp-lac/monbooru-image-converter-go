@@ -14,6 +14,7 @@ func TestDefaultConfig(t *testing.T) {
 		DefaultFormat: FormatWebP,
 		Quality:       90,
 		SkipSame:      true,
+		LosslessJPEG:  true,
 		JXLEncoder:    JXLEncoderAuto,
 		MaxMegapixels: 100,
 	}
@@ -32,6 +33,9 @@ func TestConfigFromSettingsDefaults(t *testing.T) {
 	}
 	if !cfg.SkipSame {
 		t.Error("SkipSame = false, want true when key is absent")
+	}
+	if !cfg.LosslessJPEG {
+		t.Error("LosslessJPEG = false, want true when key is absent")
 	}
 	if cfg.AllowRecipeLoss {
 		t.Error("AllowRecipeLoss = true, want false")
@@ -52,6 +56,7 @@ func TestConfigFromSettingsValid(t *testing.T) {
 		"format":            "jpeg",
 		"quality":           float64(80),
 		"skip_same":         false,
+		"lossless_jpeg":     false,
 		"allow_recipe_loss": true,
 		"tools_dir":         "  C:/tools  ",
 		"jxl_encoder":       "jixel",
@@ -65,6 +70,9 @@ func TestConfigFromSettingsValid(t *testing.T) {
 	}
 	if cfg.SkipSame {
 		t.Error("SkipSame = true, want false")
+	}
+	if cfg.LosslessJPEG {
+		t.Error("LosslessJPEG = true, want false")
 	}
 	if !cfg.AllowRecipeLoss {
 		t.Error("AllowRecipeLoss = false, want true")
@@ -127,6 +135,27 @@ func TestConfigFromSettingsInvalidValues(t *testing.T) {
 	cfg = ConfigFromSettings(monplug.Settings{"skip_same": nil})
 	if !cfg.SkipSame {
 		t.Error("skip_same=null flipped SkipSame to false")
+	}
+}
+
+func TestConfigFromSettingsLosslessJPEG(t *testing.T) {
+	cases := []struct {
+		name string
+		s    monplug.Settings
+		want bool
+	}{
+		{"absent keeps the default", monplug.Settings{}, true},
+		{"null keeps the default", monplug.Settings{"lossless_jpeg": nil}, true},
+		{"explicit true", monplug.Settings{"lossless_jpeg": true}, true},
+		{"explicit false", monplug.Settings{"lossless_jpeg": false}, false},
+		{"text keeps the default", monplug.Settings{"lossless_jpeg": "false"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if cfg := ConfigFromSettings(tc.s); cfg.LosslessJPEG != tc.want {
+				t.Fatalf("LosslessJPEG = %v, want %v", cfg.LosslessJPEG, tc.want)
+			}
+		})
 	}
 }
 
