@@ -62,6 +62,39 @@ func (e JXLEncoder) Label() string {
 	}
 }
 
+// JpegEncoder selects which encoder the plugin uses for JPEG output.
+type JpegEncoder string
+
+const (
+	JpegEncoderAuto   JpegEncoder = "auto"   // prefer cjpegli, fall back to Go
+	JpegEncoderJPEGLI JpegEncoder = "jpegli" // jpegli-redux cjpegli only
+	JpegEncoderGo     JpegEncoder = "go"     // built-in Go encoder only
+)
+
+// ParseJpegEncoder maps a setting value to a JpegEncoder, defaulting to auto.
+func ParseJpegEncoder(s string) JpegEncoder {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "jpegli", "jpegli-redux":
+		return JpegEncoderJPEGLI
+	case "go", "builtin":
+		return JpegEncoderGo
+	default:
+		return JpegEncoderAuto
+	}
+}
+
+// Label names the encoder for UI text.
+func (e JpegEncoder) Label() string {
+	switch e {
+	case JpegEncoderJPEGLI:
+		return "jpegli"
+	case JpegEncoderGo:
+		return "Go"
+	default:
+		return "auto"
+	}
+}
+
 // Config is the resolved plugin settings (see plugin.toml [settings]).
 type Config struct {
 	DefaultFormat   Format
@@ -71,6 +104,7 @@ type Config struct {
 	AllowRecipeLoss bool
 	ToolsDir        string
 	JXLEncoder      JXLEncoder
+	JpegEncoder     JpegEncoder
 	MaxMegapixels   int // 0 means no limit
 }
 
@@ -139,6 +173,7 @@ type Toolchain struct {
 	JXLInfo string
 	AVIFEnc string
 	AVIFDec string
+	JPEGLI  string // jpegli-redux cjpegli, an optional JPEG encoder
 }
 
 // HasJXL reports whether JPEG XL encode and decode are available with auto
@@ -176,7 +211,11 @@ func (t Toolchain) JXLEncoderPath(enc JXLEncoder) (string, JXLEncoder) {
 }
 
 func (t Toolchain) HasAVIF() bool { return t.AVIFEnc != "" && t.AVIFDec != "" }
-func (t Toolchain) Ready() bool   { return t.HasJXL() && t.HasAVIF() }
+
+// HasJPEGLI reports whether the optional jpegli-redux JPEG encoder is present.
+func (t Toolchain) HasJPEGLI() bool { return t.JPEGLI != "" }
+
+func (t Toolchain) Ready() bool { return t.HasJXL() && t.HasAVIF() }
 
 // RecipeLoss says which generation-prompt families Monbooru would stop seeing
 // after a conversion.

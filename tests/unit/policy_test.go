@@ -16,6 +16,7 @@ func TestDefaultConfig(t *testing.T) {
 		SkipSame:      true,
 		LosslessJPEG:  true,
 		JXLEncoder:    JXLEncoderAuto,
+		JpegEncoder:   JpegEncoderAuto,
 		MaxMegapixels: 100,
 	}
 	if cfg := defaultConfig(); cfg != want {
@@ -46,6 +47,9 @@ func TestConfigFromSettingsDefaults(t *testing.T) {
 	if cfg.JXLEncoder != JXLEncoderAuto {
 		t.Errorf("JXLEncoder = %q, want auto", cfg.JXLEncoder)
 	}
+	if cfg.JpegEncoder != JpegEncoderAuto {
+		t.Errorf("JpegEncoder = %q, want auto", cfg.JpegEncoder)
+	}
 	if cfg.MaxMegapixels != 100 {
 		t.Errorf("MaxMegapixels = %d, want 100", cfg.MaxMegapixels)
 	}
@@ -60,6 +64,7 @@ func TestConfigFromSettingsValid(t *testing.T) {
 		"allow_recipe_loss": true,
 		"tools_dir":         "  C:/tools  ",
 		"jxl_encoder":       "jixel",
+		"jpeg_encoder":      "jpegli",
 		"max_megapixels":    float64(250),
 	})
 	if cfg.DefaultFormat != FormatJPEG {
@@ -82,6 +87,9 @@ func TestConfigFromSettingsValid(t *testing.T) {
 	}
 	if cfg.JXLEncoder != JXLEncoderJixel {
 		t.Errorf("JXLEncoder = %q, want jixel", cfg.JXLEncoder)
+	}
+	if cfg.JpegEncoder != JpegEncoderJPEGLI {
+		t.Errorf("JpegEncoder = %q, want jpegli", cfg.JpegEncoder)
 	}
 	if cfg.MaxMegapixels != 250 {
 		t.Errorf("MaxMegapixels = %d, want 250", cfg.MaxMegapixels)
@@ -135,6 +143,57 @@ func TestConfigFromSettingsInvalidValues(t *testing.T) {
 	cfg = ConfigFromSettings(monplug.Settings{"skip_same": nil})
 	if !cfg.SkipSame {
 		t.Error("skip_same=null flipped SkipSame to false")
+	}
+	for _, raw := range []any{"nope", "", 42, nil} {
+		if got := ConfigFromSettings(monplug.Settings{"jpeg_encoder": raw}).JpegEncoder; got != JpegEncoderAuto {
+			t.Errorf("jpeg_encoder %v: JpegEncoder = %q, want auto", raw, got)
+		}
+	}
+	cfg = ConfigFromSettings(monplug.Settings{"jpeg_encoder": "go"})
+	if cfg.JpegEncoder != JpegEncoderGo {
+		t.Errorf("jpeg_encoder=go: JpegEncoder = %q, want go", cfg.JpegEncoder)
+	}
+}
+
+func TestJpegEncoderParse(t *testing.T) {
+	cases := []struct {
+		in   string
+		want JpegEncoder
+	}{
+		{"", JpegEncoderAuto},
+		{"auto", JpegEncoderAuto},
+		{"AUTO", JpegEncoderAuto},
+		{"jpegli", JpegEncoderJPEGLI},
+		{"JPEGLI", JpegEncoderJPEGLI},
+		{"jpegli-redux", JpegEncoderJPEGLI},
+		{" jpegli-redux ", JpegEncoderJPEGLI},
+		{"go", JpegEncoderGo},
+		{"GO", JpegEncoderGo},
+		{"builtin", JpegEncoderGo},
+		{"built-in", JpegEncoderAuto},
+		{"nope", JpegEncoderAuto},
+		{"libjxl", JpegEncoderAuto},
+	}
+	for _, tc := range cases {
+		if got := ParseJpegEncoder(tc.in); got != tc.want {
+			t.Errorf("ParseJpegEncoder(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestJpegEncoderLabel(t *testing.T) {
+	cases := []struct {
+		enc  JpegEncoder
+		want string
+	}{
+		{JpegEncoderAuto, "auto"},
+		{JpegEncoderJPEGLI, "jpegli"},
+		{JpegEncoderGo, "Go"},
+	}
+	for _, tc := range cases {
+		if got := tc.enc.Label(); got != tc.want {
+			t.Errorf("%q.Label() = %q, want %q", tc.enc, got, tc.want)
+		}
 	}
 }
 
@@ -649,28 +708,83 @@ func TestTaskSummary(t *testing.T) {
 
 func TestToolsSummary(t *testing.T) {
 	ref := Toolchain{CJXL: "cjxl", Jixel: "jixel", DJXL: "djxl", JXLInfo: "jxlinfo", AVIFEnc: "avifenc", AVIFDec: "avifdec"}
+	refJPEGLI := ref
+	refJPEGLI.JPEGLI = "cjpegli"
 	cases := []struct {
-		name string
-		tc   Toolchain
-		enc  JXLEncoder
-		want string
+		name    string
+		tc      Toolchain
+		enc     JXLEncoder
+		jpegEnc JpegEncoder
+		want    string
 	}{
-		{"both auto", ref, JXLEncoderAuto, "JXL (libjxl) ready, AVIF ready"},
-		{"both libjxl", ref, JXLEncoderLibJXL, "JXL (libjxl) ready, AVIF ready"},
-		{"both jixel", ref, JXLEncoderJixel, "JXL (jixel-cli) ready, AVIF ready"},
-		{"jixel only auto", Toolchain{Jixel: "jixel", DJXL: "djxl", JXLInfo: "jxlinfo"}, JXLEncoderAuto, "JXL (jixel-cli) ready, AVIF missing"},
-		{"jixel only libjxl", Toolchain{Jixel: "jixel", DJXL: "djxl", JXLInfo: "jxlinfo"}, JXLEncoderLibJXL, "JXL (libjxl) missing, AVIF missing"},
-		{"encoder without djxl", Toolchain{CJXL: "cjxl", AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, "JXL (libjxl) encoder ready, djxl missing, AVIF ready"},
-		{"encoder without jxlinfo", Toolchain{CJXL: "cjxl", DJXL: "djxl", AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, "JXL (libjxl) encoder ready, jxlinfo missing, AVIF ready"},
-		{"nothing auto", Toolchain{}, JXLEncoderAuto, "missing (PNG/JPEG/WebP only)"},
-		{"nothing libjxl", Toolchain{}, JXLEncoderLibJXL, "JXL (libjxl) missing, AVIF missing"},
-		{"avif only auto", Toolchain{AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, "JXL missing, AVIF ready"},
+		{"both auto with cjpegli", refJPEGLI, JXLEncoderAuto, JpegEncoderAuto, "JXL (libjxl) ready, AVIF ready, JPEG (jpegli) ready"},
+		{"both auto without cjpegli", ref, JXLEncoderAuto, JpegEncoderAuto, "JXL (libjxl) ready, AVIF ready, JPEG (Go)"},
+		{"both libjxl", refJPEGLI, JXLEncoderLibJXL, JpegEncoderAuto, "JXL (libjxl) ready, AVIF ready, JPEG (jpegli) ready"},
+		{"both jixel", ref, JXLEncoderJixel, JpegEncoderAuto, "JXL (jixel-cli) ready, AVIF ready, JPEG (Go)"},
+		{"forced jpegli missing", ref, JXLEncoderAuto, JpegEncoderJPEGLI, "JXL (libjxl) ready, AVIF ready, JPEG (jpegli) missing"},
+		{"go explicit ignores cjpegli", refJPEGLI, JXLEncoderAuto, JpegEncoderGo, "JXL (libjxl) ready, AVIF ready, JPEG (Go)"},
+		{"jpegli explicit present", refJPEGLI, JXLEncoderAuto, JpegEncoderJPEGLI, "JXL (libjxl) ready, AVIF ready, JPEG (jpegli) ready"},
+		{"jixel only auto", Toolchain{Jixel: "jixel", DJXL: "djxl", JXLInfo: "jxlinfo"}, JXLEncoderAuto, JpegEncoderAuto, "JXL (jixel-cli) ready, AVIF missing, JPEG (Go)"},
+		{"jixel only libjxl", Toolchain{Jixel: "jixel", DJXL: "djxl", JXLInfo: "jxlinfo"}, JXLEncoderLibJXL, JpegEncoderAuto, "JXL (libjxl) missing, AVIF missing, JPEG (Go)"},
+		{"encoder without djxl", Toolchain{CJXL: "cjxl", AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, JpegEncoderAuto, "JXL (libjxl) encoder ready, djxl missing, AVIF ready, JPEG (Go)"},
+		{"encoder without jxlinfo", Toolchain{CJXL: "cjxl", DJXL: "djxl", AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, JpegEncoderAuto, "JXL (libjxl) encoder ready, jxlinfo missing, AVIF ready, JPEG (Go)"},
+		{"nothing auto", Toolchain{}, JXLEncoderAuto, JpegEncoderAuto, "JXL missing, AVIF missing, JPEG (Go)"},
+		{"nothing auto with cjpegli", Toolchain{JPEGLI: "cjpegli"}, JXLEncoderAuto, JpegEncoderAuto, "JXL missing, AVIF missing, JPEG (jpegli) ready"},
+		{"nothing libjxl", Toolchain{}, JXLEncoderLibJXL, JpegEncoderAuto, "JXL (libjxl) missing, AVIF missing, JPEG (Go)"},
+		{"nothing forced jpegli", Toolchain{}, JXLEncoderAuto, JpegEncoderJPEGLI, "JXL missing, AVIF missing, JPEG (jpegli) missing"},
+		{"avif only auto", Toolchain{AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, JpegEncoderAuto, "JXL missing, AVIF ready, JPEG (Go)"},
+		{"JXL ready, AVIF and forced jpegli missing", Toolchain{CJXL: "cjxl", DJXL: "djxl", JXLInfo: "jxlinfo"}, JXLEncoderAuto, JpegEncoderJPEGLI, "JXL (libjxl) ready, AVIF missing, JPEG (jpegli) missing"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := toolsSummary(tc.tc, tc.enc); got != tc.want {
+			if got := toolsSummary(tc.tc, tc.enc, tc.jpegEnc); got != tc.want {
 				t.Errorf("toolsSummary = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestStatusJPEGLIWarnings(t *testing.T) {
+	complete := Toolchain{CJXL: "cjxl", DJXL: "djxl", JXLInfo: "jxlinfo", AVIFEnc: "avifenc", AVIFDec: "avifdec"}
+	withJPEGLI := complete
+	withJPEGLI.JPEGLI = "cjpegli"
+
+	cases := []struct {
+		name     string
+		tc       Toolchain
+		jxlEnc   JXLEncoder
+		jpegEnc  JpegEncoder
+		wantOpen bool
+		wantMsg  string
+	}{
+		{"ready with auto and no cjpegli", complete, JXLEncoderAuto, JpegEncoderAuto, true, "encoders ready"},
+		{"ready with go and no cjpegli", complete, JXLEncoderAuto, JpegEncoderGo, true, "encoders ready"},
+		{"ready with forced jpegli present", withJPEGLI, JXLEncoderAuto, JpegEncoderJPEGLI, true, "encoders ready"},
+		{"forced jpegli missing alone", complete, JXLEncoderAuto, JpegEncoderJPEGLI, false, "JPEG encoder missing (jpegli)"},
+		{"forced jpegli missing with AVIF missing", Toolchain{CJXL: "cjxl", DJXL: "djxl", JXLInfo: "jxlinfo"}, JXLEncoderAuto, JpegEncoderJPEGLI, false, "AVIF tools missing; JPEG encoder missing (jpegli)"},
+		{"forced jpegli missing with JXL missing", Toolchain{AVIFEnc: "avifenc", AVIFDec: "avifdec"}, JXLEncoderAuto, JpegEncoderJPEGLI, false, "JXL tools missing; JPEG encoder missing (jpegli)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &plugin{Plugin: &monplug.Plugin{}}
+			p.state.Store(&runtimeState{
+				cfg: Config{JXLEncoder: tc.jxlEnc, JpegEncoder: tc.jpegEnc},
+				tc:  tc.tc,
+			})
+			level, msg := p.status()
+			if (level == monplug.OK) != tc.wantOpen || msg != tc.wantMsg {
+				t.Fatalf("status() = (%q, %q), want (OK=%v, %q)", level, msg, tc.wantOpen, tc.wantMsg)
+			}
+		})
+	}
+}
+
+func TestPluginConverterPassesJPEGEncoder(t *testing.T) {
+	for _, enc := range []JpegEncoder{JpegEncoderAuto, JpegEncoderJPEGLI, JpegEncoderGo} {
+		p := &plugin{Plugin: &monplug.Plugin{}}
+		p.state.Store(&runtimeState{cfg: Config{JpegEncoder: enc}})
+		if got := p.converter().JPEGEncoder; got != enc {
+			t.Errorf("converter().JPEGEncoder = %q, want %q", got, enc)
+		}
 	}
 }

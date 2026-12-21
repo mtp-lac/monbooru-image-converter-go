@@ -242,7 +242,7 @@ func losslessRoundTripJPEG(t *testing.T) []byte {
 	t.Helper()
 	exif := SetEXIFUserComment(nil, "masterpiece\nNegative prompt: lowres\nSteps: 20")
 	exif = SetEXIFASCII(exif, exifTagMake, "TestCam")
-	icc, err := os.ReadFile(filepath.Join("testdata", "srgb.icc"))
+	icc, err := os.ReadFile(filepath.Join("tests", "unit", "testdata", "srgb.icc"))
 	if err != nil {
 		t.Fatalf("read testdata/srgb.icc: %v", err)
 	}

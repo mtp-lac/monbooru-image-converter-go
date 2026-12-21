@@ -28,6 +28,49 @@ const (
 	bannerJixel     = "jixel-cli 0.5.16"
 	bannerJXLInfo   = "Usage: jxlinfo.exe [-v] [-h] INPUT"
 	bannerAVIF      = "Version: 1.4.2 (aom [enc/dec]:3.14.1)"
+	// bannerJPEGLI is the default help jpegli-redux's cjpegli prints for -h,
+	// derived from its tools/cjpegli.cc option table (verbosity 0 options) and
+	// CommandLineParser::PrintHelp.
+	bannerJPEGLI = `Usage: cjpegli INPUT OUTPUT [OPTIONS...]
+ INPUT
+    the input can be PPM, PNM, PFM, PAM, PGX, PNG, APNG, GIF, JPEG, EXR
+ OUTPUT
+    the compressed JPEG output file
+ -d maxError, --distance=maxError
+    Max. butteraugli distance, lower = higher quality.
+    1.0 = visually lossless (default).
+    Recommended range: 0.5 .. 3.0. Allowed range: 0.0 ... 25.0.
+    Mutually exclusive with --quality and --target_size.
+ -q QUALITY, --quality=QUALITY
+    Quality setting (is remapped to --distance).    Default is quality 90.
+    Quality values roughly match libjpeg quality.
+    Recommended range: 68 .. 96. Allowed range: 1 .. 100.
+    Mutually exclusive with --distance and --target_size.
+ --chroma_subsampling=444|440|422|420
+    Chroma subsampling setting.
+ -p N, --progressive_level=N
+    Progressive level setting. Range: 0 .. 2.
+    Default: 2. Higher number is more scans, 0 means sequential.
+ -v, --verbose
+    Verbose output; can be repeated, also applies to help (!).
+
+ -h, --help
+    Prints this help message. Add -v (up to a total of 2 times) to see more options.
+`
+	// bannerLibJXLCJPEGLI is the help of the unrelated cjpegli shipped with
+	// libjxl, which encodes JPEG XL rather than JPEG.
+	bannerLibJXLCJPEGLI = `cjpegli v0.12.0 a7a9c78
+Copyright (c) the JPEG XL Project
+Usage: cjpegli [OPTIONS...] INPUT OUTPUT
+  INPUT
+     input image file
+  OUTPUT
+     the compressed JPEG XL output file
+  -d maxError, --distance=maxError
+     Max. butteraugli distance
+  --chroma_subsampling=444|440|422|420
+     Chroma subsampling setting.
+`
 )
 
 // fakeBinaries stands in for the encoders during one test. Discovery is
@@ -84,18 +127,20 @@ func (f *fakeBinaries) probedOnce(t *testing.T) {
 }
 
 // addToolchain adds a complete toolchain to dir with the given layouts: bare
-// names when sub is "", the libjxl/ and libavif/ subfolders when sub is "sub".
+// names when sub is "", the libjxl/, libavif/ and jpegli/ subfolders when sub
+// is "sub".
 func (f *fakeBinaries) addToolchain(t *testing.T, dir, layout string) {
 	t.Helper()
-	jxl, avif := dir, dir
+	jxl, avif, jpegli := dir, dir, dir
 	if layout == "sub" {
-		jxl, avif = filepath.Join(dir, "libjxl"), filepath.Join(dir, "libavif")
+		jxl, avif, jpegli = filepath.Join(dir, "libjxl"), filepath.Join(dir, "libavif"), filepath.Join(dir, "jpegli")
 	}
 	f.add(t, candidate(jxl, "cjxl.exe"), bannerReference)
 	f.add(t, candidate(jxl, "djxl.exe"), bannerReference)
 	f.add(t, candidate(jxl, "jxlinfo.exe"), bannerJXLInfo)
 	f.add(t, candidate(avif, "avifenc.exe"), bannerAVIF)
 	f.add(t, candidate(avif, "avifdec.exe"), bannerAVIF)
+	f.add(t, candidate(jpegli, "cjpegli.exe"), bannerJPEGLI)
 }
 
 func TestToolBaseDirs(t *testing.T) {
@@ -164,22 +209,22 @@ func mustWd(t *testing.T) string {
 }
 
 // TestToolDefinitionsGenericLayouts keeps discovery free of install-specific
-// layouts: only bare names and the libjxl/ and libavif/ subfolders.
+// layouts: only bare names and the libjxl/, libavif/ and jpegli/ subfolders.
 func TestToolDefinitionsGenericLayouts(t *testing.T) {
 	for _, def := range toolDefinitions {
 		for _, rel := range def.cands {
 			bare := !strings.Contains(rel, "/")
-			sub := strings.HasPrefix(rel, "libjxl/") || strings.HasPrefix(rel, "libavif/")
+			sub := strings.HasPrefix(rel, "libjxl/") || strings.HasPrefix(rel, "libavif/") || strings.HasPrefix(rel, "jpegli/")
 			if !bare && !sub {
-				t.Errorf("%v candidate %q is neither a bare name nor in libjxl/ or libavif/", def.kind, rel)
+				t.Errorf("%v candidate %q is neither a bare name nor in libjxl/, libavif/ or jpegli/", def.kind, rel)
 			}
 			if strings.Contains(rel, "libjxl-d") || strings.Contains(rel, "_bak") || !strings.HasSuffix(rel, ".exe") {
 				t.Errorf("%v candidate %q is install-specific", def.kind, rel)
 			}
 		}
 	}
-	if len(toolDefinitions) != 6 {
-		t.Errorf("toolDefinitions has %d tools, want 6", len(toolDefinitions))
+	if len(toolDefinitions) != 7 {
+		t.Errorf("toolDefinitions has %d tools, want 7", len(toolDefinitions))
 	}
 }
 
@@ -193,6 +238,7 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 		f.add(t, candidate(pluginDir, "jxlinfo.exe"), bannerJXLInfo)
 		f.add(t, candidate(pluginDir, "avifenc.exe"), bannerAVIF)
 		f.add(t, candidate(pluginDir, "avifdec.exe"), bannerAVIF)
+		f.add(t, candidate(pluginDir, "cjpegli.exe"), bannerJPEGLI)
 
 		tc := DiscoverTools("")
 		want := Toolchain{
@@ -202,6 +248,7 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 			JXLInfo: candidate(pluginDir, "jxlinfo.exe"),
 			AVIFEnc: candidate(pluginDir, "avifenc.exe"),
 			AVIFDec: candidate(pluginDir, "avifdec.exe"),
+			JPEGLI:  candidate(pluginDir, "cjpegli.exe"),
 		}
 		if tc != want {
 			t.Fatalf("DiscoverTools = %+v, want %+v", tc, want)
@@ -231,6 +278,12 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 			tc.AVIFDec != candidate(filepath.Join(dir, "libavif"), "avifdec.exe") {
 			t.Errorf("AVIF tools = %+v, want the libavif subfolder of %s", tc, dir)
 		}
+		if tc.JPEGLI != candidate(filepath.Join(dir, "jpegli"), "cjpegli.exe") {
+			t.Errorf("JPEGLI = %q, want cjpegli in the jpegli subfolder of %s", tc.JPEGLI, dir)
+		}
+		if !tc.HasJPEGLI() {
+			t.Errorf("toolchain %+v does not report HasJPEGLI", tc)
+		}
 		if tc.Jixel != "" {
 			t.Errorf("Jixel = %q, want empty: there is no jixel-cli", tc.Jixel)
 		}
@@ -245,7 +298,7 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 		f := installFakeTools(t, pluginDir)
 		f.addToolchain(t, filepath.Join(pluginDir, "bin"), "bare")
 
-		if tc := DiscoverTools(""); !tc.Ready() || tc.JXLInfo == "" {
+		if tc := DiscoverTools(""); !tc.Ready() || tc.JXLInfo == "" || !tc.HasJPEGLI() {
 			t.Errorf("DiscoverTools = %+v, want the tools of the bin subfolder", tc)
 		}
 		f.probedOnce(t)
@@ -380,12 +433,42 @@ func TestPluginToolsRescan(t *testing.T) {
 	if !tc.HasJXLFor(JXLEncoderAuto) || !tc.HasAVIF() || tc.CJXL != refPath {
 		t.Fatalf("tools() after install = %+v, want the complete toolchain", tc)
 	}
+	if tc.HasJPEGLI() {
+		t.Fatalf("tools() after install = %+v, unexpectedly found cjpegli", tc)
+	}
 	scans = f.counts[refPath]
 
-	// A complete toolchain is not scanned again.
+	// Auto JPEG encoding does not need cjpegli: the toolchain stays complete,
+	// so the background watcher stops probing.
 	p.maybeRescanTools()
 	if f.counts[refPath] != scans {
 		t.Fatalf("complete toolchain scanned %d times, want %d", f.counts[refPath], scans)
+	}
+
+	// Forcing jpegli without cjpegli makes the toolchain incomplete, so the
+	// watcher probes again.
+	p.state.Store(&runtimeState{cfg: Config{ToolsDir: dir, JXLEncoder: JXLEncoderAuto, JpegEncoder: JpegEncoderJPEGLI}, tc: tc})
+	p.maybeRescanTools()
+	if f.counts[refPath] != scans+1 {
+		t.Fatalf("forced jpegli scan count = %d, want %d", f.counts[refPath], scans+1)
+	}
+	scans = f.counts[refPath]
+
+	// Installing cjpegli completes the forced-jpegli toolchain.
+	cjpegliPath := candidate(dir, "cjpegli.exe")
+	f.add(t, cjpegliPath, bannerJPEGLI)
+	p.maybeRescanTools()
+	tc = p.tools()
+	if !tc.HasJPEGLI() || tc.JPEGLI != cjpegliPath {
+		t.Fatalf("tools() after installing cjpegli = %+v, want JPEGLI %q", tc, cjpegliPath)
+	}
+	if scans := f.counts[cjpegliPath]; scans != 1 {
+		t.Fatalf("cjpegli was probed %d times, want once", scans)
+	}
+	scans = f.counts[refPath]
+	p.maybeRescanTools()
+	if f.counts[refPath] != scans {
+		t.Fatalf("complete forced-jpegli toolchain scanned %d times, want %d", f.counts[refPath], scans)
 	}
 
 	// A settings save scans synchronously and stores config and tools together.
@@ -395,6 +478,36 @@ func TestPluginToolsRescan(t *testing.T) {
 	}
 	if p.config().ToolsDir != dir || !p.tools().HasJXLFor(JXLEncoderAuto) {
 		t.Fatalf("applySettings left config %+v and tools %+v", p.config(), p.tools())
+	}
+}
+
+func TestToolsIncomplete(t *testing.T) {
+	base := Toolchain{CJXL: "cjxl", DJXL: "djxl", JXLInfo: "jxlinfo", AVIFEnc: "avifenc", AVIFDec: "avifdec"}
+	withJPEGLI := base
+	withJPEGLI.JPEGLI = "cjpegli"
+
+	cases := []struct {
+		name    string
+		tc      Toolchain
+		jxl     JXLEncoder
+		jpegEnc JpegEncoder
+		want    bool
+	}{
+		{"complete auto without cjpegli", base, JXLEncoderAuto, JpegEncoderAuto, false},
+		{"complete go without cjpegli", base, JXLEncoderAuto, JpegEncoderGo, false},
+		{"forced jpegli missing", base, JXLEncoderAuto, JpegEncoderJPEGLI, true},
+		{"forced jpegli present", withJPEGLI, JXLEncoderAuto, JpegEncoderJPEGLI, false},
+		{"auto with cjpegli present", withJPEGLI, JXLEncoderAuto, JpegEncoderAuto, false},
+		{"missing JXL still incomplete", Toolchain{AVIFEnc: "avifenc", AVIFDec: "avifdec", JPEGLI: "cjpegli"}, JXLEncoderAuto, JpegEncoderAuto, true},
+		{"missing AVIF still incomplete", Toolchain{CJXL: "cjxl", DJXL: "djxl", JXLInfo: "jxlinfo", JPEGLI: "cjpegli"}, JXLEncoderAuto, JpegEncoderAuto, true},
+		{"wrong JXL encoder still incomplete", base, JXLEncoderJixel, JpegEncoderAuto, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := toolsIncomplete(tc.tc, tc.jxl, tc.jpegEnc); got != tc.want {
+				t.Fatalf("toolsIncomplete(%+v, %q, %q) = %v, want %v", tc.tc, tc.jxl, tc.jpegEnc, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -428,6 +541,7 @@ func TestToolsDiscoverPreparedFolder(t *testing.T) {
 		{"jxlinfo", tools.JXLInfo, "-h", "jxlinfo"},
 		{"avifenc", tools.AVIFEnc, "-V", "Version:"},
 		{"avifdec", tools.AVIFDec, "-V", "Version:"},
+		{"cjpegli", tools.JPEGLI, "-h", "the compressed JPEG output file"},
 	}
 	for _, c := range checks {
 		if c.path == "" {
@@ -458,6 +572,73 @@ func TestToolsDiscoverPreparedFolder(t *testing.T) {
 	}
 }
 
+func TestDiscoverToolsJPEGLI(t *testing.T) {
+	t.Run("bare cjpegli", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		path := candidate(pluginDir, "cjpegli.exe")
+		f.add(t, path, bannerJPEGLI)
+
+		tc := DiscoverTools("")
+		if tc.JPEGLI != path || !tc.HasJPEGLI() {
+			t.Fatalf("JPEGLI = %q, want %q", tc.JPEGLI, path)
+		}
+		f.probedOnce(t)
+	})
+
+	t.Run("jpegli subfolder of tools_dir", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		dir := t.TempDir()
+		path := candidate(filepath.Join(dir, "jpegli"), "cjpegli.exe")
+		f.add(t, path, bannerJPEGLI)
+
+		tc := DiscoverTools(dir)
+		if tc.JPEGLI != path {
+			t.Fatalf("JPEGLI = %q, want %q", tc.JPEGLI, path)
+		}
+		f.probedOnce(t)
+	})
+
+	t.Run("libjxl cjpegli is rejected", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		dir := t.TempDir()
+		f.add(t, candidate(dir, "cjpegli.exe"), bannerLibJXLCJPEGLI)
+
+		if tc := DiscoverTools(dir); tc.JPEGLI != "" {
+			t.Fatalf("JPEGLI = %q, want empty: libjxl cjpegli encodes JPEG XL, not JPEG", tc.JPEGLI)
+		}
+	})
+
+	t.Run("rejected libjxl cjpegli falls through to jpegli subfolder", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		dir := t.TempDir()
+		f.add(t, candidate(dir, "cjpegli.exe"), bannerLibJXLCJPEGLI)
+		want := candidate(filepath.Join(dir, "jpegli"), "cjpegli.exe")
+		f.add(t, want, bannerJPEGLI)
+
+		if tc := DiscoverTools(dir); tc.JPEGLI != want {
+			t.Fatalf("JPEGLI = %q, want %q", tc.JPEGLI, want)
+		}
+	})
+
+	t.Run("bare cjpegli preferred when both match", func(t *testing.T) {
+		pluginDir := t.TempDir()
+		f := installFakeTools(t, pluginDir)
+		dir := t.TempDir()
+		f.add(t, candidate(dir, "cjpegli.exe"), bannerJPEGLI)
+		sub := candidate(filepath.Join(dir, "jpegli"), "cjpegli.exe")
+		f.add(t, sub, bannerJPEGLI)
+
+		// Candidates are tried in order: the bare cjpegli.exe wins.
+		if tc := DiscoverTools(dir); tc.JPEGLI != candidate(dir, "cjpegli.exe") {
+			t.Fatalf("JPEGLI = %q, want the bare cjpegli.exe", tc.JPEGLI)
+		}
+	})
+}
+
 func TestToolOutputMatches(t *testing.T) {
 	cases := []struct {
 		name string
@@ -474,6 +655,13 @@ func TestToolOutputMatches(t *testing.T) {
 		{"avifenc", toolAVIFEnc, "Version: 1.4.2 (aom [enc/dec]:3.14.1)", true},
 		{"avifdec", toolAVIFDec, "Version: 1.4.2 (aom [enc/dec]:3.14.1)", true},
 		{"jxlinfo", toolJXLInfo, "Usage: jxlinfo.exe [-v] [-h] INPUT", true},
+		{"jpegli-redux cjpegli help", toolJPEGLI, bannerJPEGLI, true},
+		{"libjxl cjpegli help", toolJPEGLI, bannerLibJXLCJPEGLI, false},
+		{"libjxl cjpegli even with both phrases", toolJPEGLI, "the compressed JPEG output file\n--chroma_subsampling\nJPEG XL", false},
+		{"cjpegli missing chroma option", toolJPEGLI, "Usage: cjpegli INPUT OUTPUT\nthe compressed JPEG output file", false},
+		{"cjpegli missing output phrase", toolJPEGLI, "Usage: cjpegli INPUT OUTPUT\n--chroma_subsampling", false},
+		{"reference cjxl as cjpegli", toolJPEGLI, bannerReference, false},
+		{"empty cjpegli", toolJPEGLI, "", false},
 		{"empty", toolJixel, "", false},
 	}
 	for _, tc := range cases {
@@ -623,7 +811,7 @@ func TestExternalLosslessJPEGTranscode(t *testing.T) {
 
 	exif := SetEXIFUserComment(nil, "masterpiece\nNegative prompt: lowres\nSteps: 20")
 	exif = SetEXIFASCII(exif, exifTagMake, "TestCam")
-	icc, err := os.ReadFile(filepath.Join("testdata", "srgb.icc"))
+	icc, err := os.ReadFile(filepath.Join("tests", "unit", "testdata", "srgb.icc"))
 	if err != nil {
 		t.Fatalf("read testdata/srgb.icc: %v", err)
 	}
@@ -710,7 +898,7 @@ func TestExternalJXLEncodeRoundTrip(t *testing.T) {
 
 	exif := SetEXIFUserComment(nil, "masterpiece\nNegative prompt: lowres\nSteps: 20")
 	exif = SetEXIFASCII(exif, exifTagMake, "TestCam")
-	icc, err := os.ReadFile(filepath.Join("testdata", "srgb.icc"))
+	icc, err := os.ReadFile(filepath.Join("tests", "unit", "testdata", "srgb.icc"))
 	if err != nil {
 		t.Fatalf("read testdata/srgb.icc: %v", err)
 	}

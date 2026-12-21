@@ -22,6 +22,7 @@ func defaultConfig() Config {
 		SkipSame:      true,
 		LosslessJPEG:  true,
 		JXLEncoder:    JXLEncoderAuto,
+		JpegEncoder:   JpegEncoderAuto,
 		MaxMegapixels: defaultMaxMegapixels,
 	}
 }
@@ -33,6 +34,7 @@ func ConfigFromSettings(s monplug.Settings) Config {
 	cfg := defaultConfig()
 	cfg.ToolsDir = strings.TrimSpace(s.Text("tools_dir"))
 	cfg.JXLEncoder = ParseJXLEncoder(s.Text("jxl_encoder"))
+	cfg.JpegEncoder = ParseJpegEncoder(s.Text("jpeg_encoder"))
 	if f, ok := ParseFormat(s.Text("format")); ok {
 		cfg.DefaultFormat = f
 	}

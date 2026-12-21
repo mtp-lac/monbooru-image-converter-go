@@ -27,6 +27,7 @@ type Converter struct {
 	P                   *monplug.Plugin
 	Tools               Toolchain
 	JXLEncoder          JXLEncoder
+	JPEGEncoder         JpegEncoder
 	TempDir             string // base dir for temp files (plugin data dir); "" means os.TempDir
 	MaxMegapixels       int    // refuse larger sources and outputs; 0 means no limit
 	DisableLosslessJPEG bool   // re-encode pixels instead of lossless JPEG <-> JXL
@@ -246,6 +247,13 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 		if err != nil {
 			return ConvertResult{}, err
 		}
+	} else if req.Target == FormatJPEG {
+		var jpegWarnings []string
+		out, jpegWarnings, err = c.encodeJPEG(ctx, img, quality, meta)
+		if err != nil {
+			return ConvertResult{}, err
+		}
+		warnings = append(jpegWarnings, warnings...)
 	} else {
 		out, err = EncodePixels(req.Target, img, quality)
 		if err != nil {
