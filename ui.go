@@ -26,7 +26,7 @@ func (p *plugin) panel(r *http.Request) (*monplug.Panel, error) {
 		monplug.Text(fmt.Sprintf("Convert image #%d to another format. Tags, sources, collections, relations and annotations stay in Monbooru.", id)),
 		monplug.Pair("Current", formatLabelFromFileType(info.FileType)+" · "+dimsLabel(info.Width, info.Height)+" · "+humanBytes(info.FileSize)),
 		monplug.Pair("Stored prompts", sourceTypeLabel(info.SourceType)),
-		monplug.Pair("Encoders", toolsSummary(p.tools(), cfg.JXLEncoder)),
+		monplug.Pair("Encoders", toolsSummary(p.tools(), cfg.JXLEncoder, cfg.JpegEncoder)),
 		monplug.Notice(monplug.Info, "PNG and WebP keep SD + ComfyUI prompts; JPEG keeps SD only; JPEG XL and AVIF keep neither in Monbooru."),
 	}
 	qualityHint := ""
@@ -45,22 +45,35 @@ func (p *plugin) panel(r *http.Request) (*monplug.Panel, error) {
 	return &monplug.Panel{Blocks: blocks}, nil
 }
 
-// status reports whether the external JPEG XL and AVIF tools are available.
+// status reports whether the external JPEG XL and AVIF tools are available,
+// and warns when an explicitly selected jpegli JPEG encoder is missing.
 func (p *plugin) status() (string, string) {
 	tc := p.tools()
 	cfg := p.config()
 	jxl := tc.HasJXLFor(cfg.JXLEncoder)
 	avif := tc.HasAVIF()
+	jpegMissing := cfg.JpegEncoder == JpegEncoderJPEGLI && !tc.HasJPEGLI()
+
+	level := monplug.OK
+	msg := "encoders ready"
 	switch {
 	case jxl && avif:
-		return monplug.OK, "encoders ready"
 	case jxl:
-		return monplug.Warn, "AVIF tools missing"
+		level, msg = monplug.Warn, "AVIF tools missing"
 	case avif:
-		return monplug.Warn, jxlMissingStatus(tc, cfg.JXLEncoder)
+		level, msg = monplug.Warn, jxlMissingStatus(tc, cfg.JXLEncoder)
 	default:
-		return monplug.Warn, "JXL/AVIF tools missing"
+		level, msg = monplug.Warn, "JXL/AVIF tools missing"
 	}
+	if jpegMissing {
+		if level == monplug.OK {
+			msg = "JPEG encoder missing (jpegli)"
+		} else {
+			msg += "; JPEG encoder missing (jpegli)"
+		}
+		level = monplug.Warn
+	}
+	return level, msg
 }
 
 func jxlMissingStatus(tc Toolchain, enc JXLEncoder) string {
@@ -124,10 +137,10 @@ func sourceTypeLabel(sourceType string) string {
 	}
 }
 
-// toolsSummary is the encoder line of the Convert box. With no JPEG XL encoder
-// at all in auto mode and no AVIF, it says what is left; in any other case it
-// names the JXL encoder, says whether its decoder is there, then AVIF.
-func toolsSummary(tc Toolchain, enc JXLEncoder) string {
+// toolsSummary is the encoder line of the Convert box. It names the JXL
+// encoder and says whether its decoder is there, then AVIF, then the JPEG
+// backend: jpegli when selected and available, otherwise Go.
+func toolsSummary(tc Toolchain, enc JXLEncoder, jpegEnc JpegEncoder) string {
 	path, kind := tc.JXLEncoderPath(enc)
 	hasEncoder := path != ""
 	jxlReady := hasEncoder && tc.DJXL != "" && tc.JXLInfo != ""
@@ -150,10 +163,25 @@ func toolsSummary(tc Toolchain, enc JXLEncoder) string {
 	if avifReady {
 		avif = "AVIF ready"
 	}
-	if !hasEncoder && enc == JXLEncoderAuto && !avifReady {
-		return "missing (PNG/JPEG/WebP only)"
+	return jxl + ", " + avif + ", " + jpegSummary(tc, jpegEnc)
+}
+
+// jpegSummary names the JPEG encoder that conversions will use.
+func jpegSummary(tc Toolchain, enc JpegEncoder) string {
+	switch enc {
+	case JpegEncoderJPEGLI:
+		if tc.HasJPEGLI() {
+			return "JPEG (jpegli) ready"
+		}
+		return "JPEG (jpegli) missing"
+	case JpegEncoderGo:
+		return "JPEG (Go)"
+	default:
+		if tc.HasJPEGLI() {
+			return "JPEG (jpegli) ready"
+		}
+		return "JPEG (Go)"
 	}
-	return jxl + ", " + avif
 }
 
 func truncateRunes(s string, n int) string {

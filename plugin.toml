@@ -1,6 +1,6 @@
 contract        = 2
-version         = "1.2.0"
-description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata, with lossless JPEG ↔ JXL transcoding."
+version         = "1.3.0"
+description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata, with lossless JPEG ↔ JXL transcoding and optional jpegli JPEG encoding."
 command         = "./image-converter-go"
 command_windows = "./image-converter-go.exe"
 
@@ -108,7 +108,7 @@ choices = ["webp", "jpeg", "png", "jxl", "avif"]
 [settings.quality]
 type    = "int"
 label   = "Quality (1-100)"
-hint    = "JPEG/WebP/JXL/AVIF quality. 100 is lossless where the format allows. Ignored for lossless JPEG ↔ JXL without resizing."
+hint    = "JPEG (Go or cjpegli)/WebP/JXL/AVIF quality. 100 is lossless where the format allows, but not for cjpegli JPEG. Ignored for lossless JPEG ↔ JXL without resizing."
 default = 90
 min     = 1
 max     = 100
@@ -132,6 +132,13 @@ hint    = "auto prefers reference libjxl (cjxl) and falls back to jixel-cli. Dec
 default = "auto"
 choices = ["auto", "libjxl", "jixel"]
 
+[settings.jpeg_encoder]
+type    = "choice"
+label   = "JPEG encoder"
+hint    = "auto uses cjpegli (jpegli-redux) when found and falls back to the built-in Go encoder; jpegli requires cjpegli; go always uses the built-in encoder."
+default = "auto"
+choices = ["auto", "jpegli", "go"]
+
 [settings.lossless_jpeg]
 type    = "bool"
 label   = "Lossless JPEG ↔ JXL"
@@ -149,5 +156,5 @@ max     = 100000
 [settings.tools_dir]
 type    = "text"
 label   = "Encoder tools folder"
-hint    = "Optional folder with the encoders (cjxl or jixel-cli, djxl, jxlinfo, avifenc, avifdec, or libjxl/ and libavif/ subfolders). Empty uses the plugin's own folder and its bin/ subfolder, then PATH."
+hint    = "Optional folder with cjxl/jixel-cli, djxl, jxlinfo, avifenc/dec, cjpegli, or libjxl/, libavif/, jpegli/ subfolders. Empty uses the plugin folder and bin/, then PATH."
 default = ""

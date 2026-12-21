@@ -94,8 +94,13 @@ func (p *plugin) tools() Toolchain {
 
 // toolsIncomplete reports whether tc lacks a tool the plugin needs: a JPEG XL
 // encoder of the selected kind with djxl and jxlinfo, and both AVIF tools.
-func toolsIncomplete(tc Toolchain, enc JXLEncoder) bool {
-	return !tc.HasJXLFor(enc) || !tc.HasAVIF()
+// cjpegli is optional under auto (Go encodes when it is absent) and go; only an
+// explicitly forced jpegli encoder that is missing makes it incomplete.
+func toolsIncomplete(tc Toolchain, enc JXLEncoder, jpegEnc JpegEncoder) bool {
+	if !tc.HasJXLFor(enc) || !tc.HasAVIF() {
+		return true
+	}
+	return jpegEnc == JpegEncoderJPEGLI && !tc.HasJPEGLI()
 }
 
 func (p *plugin) converter() *Converter {
@@ -108,6 +113,7 @@ func (p *plugin) converter() *Converter {
 		P:                   p.Plugin,
 		Tools:               tc,
 		JXLEncoder:          cfg.JXLEncoder,
+		JPEGEncoder:         cfg.JpegEncoder,
 		MaxMegapixels:       cfg.MaxMegapixels,
 		TempDir:             p.DataDir,
 		DisableLosslessJPEG: !cfg.LosslessJPEG,
@@ -134,13 +140,13 @@ func (p *plugin) watchTools(ctx context.Context) {
 // caller is the background watcher; tests call it directly.
 func (p *plugin) maybeRescanTools() {
 	st := p.state.Load()
-	if st == nil || !toolsIncomplete(st.tc, st.cfg.JXLEncoder) {
+	if st == nil || !toolsIncomplete(st.tc, st.cfg.JXLEncoder, st.cfg.JpegEncoder) {
 		return
 	}
 	p.toolsMu.Lock()
 	defer p.toolsMu.Unlock()
 	st = p.state.Load()
-	if st == nil || !toolsIncomplete(st.tc, st.cfg.JXLEncoder) {
+	if st == nil || !toolsIncomplete(st.tc, st.cfg.JXLEncoder, st.cfg.JpegEncoder) {
 		return
 	}
 	tc := DiscoverTools(st.cfg.ToolsDir)

@@ -28,6 +28,7 @@ const (
 	toolJXLInfo
 	toolAVIFEnc
 	toolAVIFDec
+	toolJPEGLI
 )
 
 type toolDefinition struct {
@@ -40,7 +41,7 @@ type toolDefinition struct {
 // folder (cands) and the names looked up on PATH (lookup). cands are tried in
 // order within one base folder, and the base folders in the order of
 // toolBaseDirs. Only two layouts are recognised, so the plugin behaves the same
-// on every machine: bare names, and the libjxl/ and libavif/ subfolders.
+// on every machine: bare names, and the libjxl/, libavif/ and jpegli/ subfolders.
 // cjxl.exe is a candidate for both encoders because jixel-cli is also
 // distributed under that name; the version probe tells them apart.
 var toolDefinitions = []toolDefinition{
@@ -73,6 +74,11 @@ var toolDefinitions = []toolDefinition{
 		kind:   toolAVIFDec,
 		cands:  []string{"avifdec.exe", "libavif/avifdec.exe"},
 		lookup: []string{"avifdec"},
+	},
+	{
+		kind:   toolJPEGLI,
+		cands:  []string{"cjpegli.exe", "jpegli/cjpegli.exe"},
+		lookup: []string{"cjpegli"},
 	},
 }
 
@@ -118,6 +124,8 @@ func setTool(tc *Toolchain, kind toolKind, path string) {
 		tc.AVIFEnc = path
 	case toolAVIFDec:
 		tc.AVIFDec = path
+	case toolJPEGLI:
+		tc.JPEGLI = path
 	}
 }
 
@@ -241,7 +249,7 @@ func runProcess(path, arg string) ([]byte, bool) {
 
 // probeArg is the argument each tool answers with its version or usage.
 func probeArg(kind toolKind) string {
-	if kind == toolJXLInfo {
+	if kind == toolJXLInfo || kind == toolJPEGLI {
 		return "-h"
 	}
 	return "-V"
@@ -297,6 +305,12 @@ func toolOutputMatches(kind toolKind, out []byte) bool {
 		return strings.Contains(text, "Version:")
 	case toolJXLInfo:
 		return strings.Contains(lower, "jxlinfo")
+	case toolJPEGLI:
+		// jpegli-redux cjpegli prints its help for -h. libjxl also ships an
+		// unrelated cjpegli that encodes JPEG XL, so its help is rejected.
+		return strings.Contains(lower, "compressed jpeg output file") &&
+			strings.Contains(lower, "--chroma_subsampling") &&
+			!strings.Contains(lower, "jpeg xl")
 	default:
 		return false
 	}
