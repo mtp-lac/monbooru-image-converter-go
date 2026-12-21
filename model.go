@@ -67,6 +67,7 @@ type Config struct {
 	DefaultFormat   Format
 	Quality         int
 	SkipSame        bool
+	LosslessJPEG    bool
 	AllowRecipeLoss bool
 	ToolsDir        string
 	JXLEncoder      JXLEncoder
@@ -125,6 +126,7 @@ type ConvertResult struct {
 	To       Format
 	Width    int
 	Height   int
+	Lossless bool // original JPEG bitstream preserved or restored
 	Warnings []string
 }
 

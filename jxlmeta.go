@@ -53,15 +53,16 @@ func applyJXLBrobBox(m *Metadata, content []byte) {
 	applyJXLBox(m, inner, payload)
 }
 
-// ReadJXLMetadata extracts EXIF and XMP from a JPEG XL container. Bare
-// codestreams carry no accessible metadata and yield an empty result.
-func ReadJXLMetadata(data []byte) *Metadata {
-	m := &Metadata{Texts: map[string]string{}}
+// walkJXLBoxes visits the top-level boxes of a JPEG XL container, calling fn
+// with each box type and content. It stops at the first malformed or truncated
+// box. Bare codestreams and containers whose first box is not the JXL signature
+// box are ignored, matching ReadJXLMetadata. fn returns true to stop early.
+func walkJXLBoxes(data []byte, fn func(typ string, content []byte) bool) {
 	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0x0A {
-		return m
+		return
 	}
 	if len(data) < 12 {
-		return m
+		return
 	}
 	pos := 0
 	first := true
@@ -72,10 +73,12 @@ func ReadJXLMetadata(data []byte) *Metadata {
 		var boxSize uint64
 		switch size32 {
 		case 0:
+			// A size of 0 means the box runs to the end of the file.
 			boxSize = uint64(len(data) - pos)
 		case 1:
+			// A size of 1 is followed by a 64-bit extended size.
 			if pos+16 > len(data) {
-				return m
+				return
 			}
 			boxSize = binary.BigEndian.Uint64(data[pos+8 : pos+16])
 			header = 16
@@ -87,18 +90,45 @@ func ReadJXLMetadata(data []byte) *Metadata {
 		}
 		if first {
 			if typ != "JXL " {
-				return m
+				return
 			}
 			first = false
 		}
 		content := data[pos+header : pos+int(boxSize)]
+		if fn(typ, content) {
+			return
+		}
+		pos += int(boxSize)
+	}
+}
+
+// ReadJXLMetadata extracts EXIF and XMP from a JPEG XL container. Bare
+// codestreams carry no accessible metadata and yield an empty result.
+func ReadJXLMetadata(data []byte) *Metadata {
+	m := &Metadata{Texts: map[string]string{}}
+	walkJXLBoxes(data, func(typ string, content []byte) bool {
 		switch typ {
 		case "Exif", "xml ":
 			applyJXLBox(m, typ, content)
 		case "brob":
 			applyJXLBrobBox(m, content)
 		}
-		pos += int(boxSize)
-	}
+		return false
+	})
 	return m
+}
+
+// jxlHasJPEGReconstruction reports whether data is a JPEG XL container with a
+// top-level jbrd box, which carries the data needed to restore the original
+// JPEG bitstream. Bare codestreams and malformed containers report false.
+func jxlHasJPEGReconstruction(data []byte) bool {
+	found := false
+	walkJXLBoxes(data, func(typ string, _ []byte) bool {
+		if typ == "jbrd" {
+			found = true
+			return true
+		}
+		return false
+	})
+	return found
 }

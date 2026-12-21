@@ -28,15 +28,20 @@ func (p *plugin) panel(r *http.Request) (*monplug.Panel, error) {
 		monplug.Pair("Stored prompts", sourceTypeLabel(info.SourceType)),
 		monplug.Pair("Encoders", toolsSummary(p.tools(), cfg.JXLEncoder)),
 		monplug.Notice(monplug.Info, "PNG and WebP keep SD + ComfyUI prompts; JPEG keeps SD only; JPEG XL and AVIF keep neither in Monbooru."),
-		monplug.Form("Convert", "/convert",
-			monplug.Field{Key: "format", Type: "choice", Label: "Format", Choices: []string{"webp", "jpeg", "png", "jxl", "avif"}, Value: string(cfg.DefaultFormat)},
-			monplug.Field{Key: "quality", Type: "int", Label: "Quality (1-100)", Value: cfg.Quality},
-			monplug.Field{Key: "width", Type: "int", Label: "Width (0 = keep)"},
-			monplug.Field{Key: "height", Type: "int", Label: "Height (0 = keep)"},
-			monplug.Field{Key: "ratio", Type: "bool", Label: "Lock aspect ratio", Value: true},
-			monplug.Field{Key: "allow_recipe_loss", Type: "bool", Label: "Allow recipe loss", Hint: "Needed when the target format drops stored SD/ComfyUI prompts."},
-		),
 	}
+	qualityHint := ""
+	if cfg.LosslessJPEG {
+		blocks = append(blocks, monplug.Notice(monplug.Info, "JPEG → JPEG XL is lossless by default when no resize is requested; the original JPEG (and its metadata) is preserved and restored when converting back to JPEG."))
+		qualityHint = "Ignored for lossless JPEG ↔ JXL without resizing."
+	}
+	blocks = append(blocks, monplug.Form("Convert", "/convert",
+		monplug.Field{Key: "format", Type: "choice", Label: "Format", Choices: []string{"webp", "jpeg", "png", "jxl", "avif"}, Value: string(cfg.DefaultFormat)},
+		monplug.Field{Key: "quality", Type: "int", Label: "Quality (1-100)", Hint: qualityHint, Value: cfg.Quality},
+		monplug.Field{Key: "width", Type: "int", Label: "Width (0 = keep)"},
+		monplug.Field{Key: "height", Type: "int", Label: "Height (0 = keep)"},
+		monplug.Field{Key: "ratio", Type: "bool", Label: "Lock aspect ratio", Value: true},
+		monplug.Field{Key: "allow_recipe_loss", Type: "bool", Label: "Allow recipe loss", Hint: "Needed when the target format drops stored SD/ComfyUI prompts."},
+	))
 	return &monplug.Panel{Blocks: blocks}, nil
 }
 

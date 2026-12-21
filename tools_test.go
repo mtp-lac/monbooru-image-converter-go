@@ -579,6 +579,16 @@ func TestEncoderArgs(t *testing.T) {
 			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet"},
 		},
 		{
+			"reference cjxl lossless JPEG",
+			jxlLosslessJPEGArgs(JXLEncoderLibJXL, "in.jpg", "out.jxl"),
+			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"},
+		},
+		{
+			"jixel-cli lossless JPEG",
+			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl"),
+			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--quiet"},
+		},
+		{
 			"avifenc lossy with metadata",
 			avifArgs("in.png", "out.avif", 90, "exif.bin", "xmp.bin", "icc.bin"),
 			[]string{"-q", "90", "-y", "444", "--exif", "exif.bin", "--xmp", "xmp.bin", "--icc", "icc.bin", "in.png", "out.avif"},
@@ -593,6 +603,93 @@ func TestEncoderArgs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if !reflect.DeepEqual(tc.got, tc.want) {
 				t.Fatalf("args = %q, want %q", tc.got, tc.want)
+			}
+		})
+	}
+}
+
+// TestExternalLosslessJPEGTranscode exercises the lossless JPEG <-> JXL
+// transcode and reconstruction with every JPEG XL encoder of the prepared tools
+// folder. It needs MONBOORU_CONVERTER_TOOLS to point at that folder.
+func TestExternalLosslessJPEGTranscode(t *testing.T) {
+	tools := localTools(t)
+	var encoders []JXLEncoder
+	if tools.CJXL != "" {
+		encoders = append(encoders, JXLEncoderLibJXL)
+	}
+	if tools.Jixel != "" {
+		encoders = append(encoders, JXLEncoderJixel)
+	}
+
+	exif := SetEXIFUserComment(nil, "masterpiece\nNegative prompt: lowres\nSteps: 20")
+	exif = SetEXIFASCII(exif, exifTagMake, "TestCam")
+	icc, err := os.ReadFile(filepath.Join("testdata", "srgb.icc"))
+	if err != nil {
+		t.Fatalf("read testdata/srgb.icc: %v", err)
+	}
+	xmp := []byte(`<x:xmpmeta xmlns:x="adobe:ns:meta/">lossless jpeg test 日本語</x:xmpmeta>`)
+	iptc := []byte("8BIM\x04\x04\x00\x00\x00\x00\x00\x00\x00\x00")
+	img := metaTestImage()
+
+	rawJPEG, err := EncodePixels(FormatJPEG, img, 85)
+	if err != nil {
+		t.Fatalf("EncodePixels JPEG: %v", err)
+	}
+	originalJPEG, _, err := WriteJPEGMetadata(rawJPEG, &Metadata{EXIF: exif, ICC: icc, XMP: xmp, IPTC: iptc})
+	if err != nil {
+		t.Fatalf("WriteJPEGMetadata: %v", err)
+	}
+	if got, ok := DetectFormat(originalJPEG); !ok || got != FormatJPEG {
+		t.Fatalf("original DetectFormat = %q, %v, want jpeg", got, ok)
+	}
+
+	for _, enc := range encoders {
+		t.Run(enc.Label(), func(t *testing.T) {
+			c := &Converter{Tools: tools, JXLEncoder: enc, TempDir: t.TempDir()}
+			jxl, err := c.transcodeJPEGToJXL(context.Background(), originalJPEG)
+			if err != nil {
+				t.Fatalf("transcodeJPEGToJXL: %v", err)
+			}
+			if got, ok := DetectFormat(jxl); !ok || got != FormatJXL {
+				t.Fatalf("DetectFormat = %q, %v, want jxl", got, ok)
+			}
+			if !jxlHasJPEGReconstruction(jxl) {
+				t.Fatal("transcoded JXL has no JPEG reconstruction data")
+			}
+			back := ReadJXLMetadata(jxl)
+			if !bytes.Equal(back.EXIF, exif) {
+				t.Errorf("EXIF round-trip mismatch: got %d bytes, want %d", len(back.EXIF), len(exif))
+			}
+			if !bytes.Equal(back.XMP, xmp) {
+				t.Errorf("XMP round-trip mismatch: got %q, want %q", back.XMP, xmp)
+			}
+
+			reconstructed, w, h, err := c.reconstructJPEGFromJXL(context.Background(), jxl)
+			if err != nil {
+				t.Fatalf("reconstructJPEGFromJXL: %v", err)
+			}
+			if got, ok := DetectFormat(reconstructed); !ok || got != FormatJPEG {
+				t.Fatalf("reconstructed DetectFormat = %q, %v, want jpeg", got, ok)
+			}
+			if !bytes.Equal(originalJPEG, reconstructed) {
+				t.Errorf("reconstructed JPEG differs from original: got %d bytes, want %d", len(reconstructed), len(originalJPEG))
+			}
+			if w != 8 || h != 6 {
+				t.Errorf("reconstructed dimensions = %dx%d, want 8x6", w, h)
+			}
+		})
+	}
+
+	// A normal PNG -> JXL encode carries no JPEG reconstruction data.
+	for _, enc := range encoders {
+		t.Run("png "+enc.Label(), func(t *testing.T) {
+			c := &Converter{Tools: tools, JXLEncoder: enc, TempDir: t.TempDir()}
+			out, err := c.encodeExternal(context.Background(), FormatJXL, img, 100, &Metadata{EXIF: exif, ICC: icc, XMP: xmp})
+			if err != nil {
+				t.Fatalf("encodeExternal: %v", err)
+			}
+			if jxlHasJPEGReconstruction(out) {
+				t.Fatal("PNG -> JXL output unexpectedly has JPEG reconstruction data")
 			}
 		})
 	}

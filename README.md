@@ -9,6 +9,7 @@ This plugin replaces files in place using Monbooru's plugin contract 2, so every
 - **5 supported formats:** PNG, JPEG, WebP, JPEG XL, and AVIF *(static images only — animated files are rejected)*.
 - **Your library data stays intact:** Tags, sources, collections, relations, favorites, and annotations survive conversion.
 - **Metadata preservation (best effort):** Keeps EXIF, ICC color profiles, XMP packets, AI generation prompts (A1111 & ComfyUI), extra PNG text chunks (PNG targets), and IPTC/Photoshop data (JPEG targets).
+- **Lossless JPEG ↔ JXL by default:** With `lossless_jpeg` enabled and no resize requested, JPEG → JPEG XL losslessly transcodes the original JPEG (quality is ignored), and JPEG XL → JPEG restores the exact original bytes when the JXL carries JPEG reconstruction data (`jbrd`). Unsupported JPEGs (e.g. CMYK) and failed reconstructions fall back to pixel re-encoding with a warning.
 - **Native UI:** Includes a full **Convert** box on the image page (format, quality, resize with aspect-ratio lock, and recipe-loss override), one-click `→ Format` buttons on image pages and the selection bar, and a footer status showing whether external encoders are ready.
 - **Smart background jobs:** Small single-image conversions finish immediately; batches, large images, and JXL/AVIF jobs run as background Monbooru tasks with progress, cancellation, and a completion summary.
 - **Safety guard for prompts:** Warns and blocks conversions that would hide stored A1111/ComfyUI prompts from Monbooru unless you explicitly allow it.
@@ -61,7 +62,7 @@ The plugin builds with `CGO_ENABLED=0` and Go 1.27.5 (no newer than Monbooru's `
 Displays the current format, dimensions, file size, stored prompt families, and encoder status, along with:
 
 - **Format:** Target output format.
-- **Quality:** `1–100` (see [Quality behavior](#quality-behavior) below).
+- **Quality:** `1–100` (see [Quality behavior](#quality-behavior) below). Ignored for lossless JPEG ↔ JXL without resizing.
 - **Width / Height:** Leave at `0` to keep the source dimension. With **Lock aspect ratio** enabled, entering one side calculates the other automatically; when off, both values are used as entered (clamped to `1–65535`).
 - **Allow recipe loss:** Required when converting to a format where Monbooru cannot read the image's stored prompts.
 
@@ -69,7 +70,7 @@ Resizing uses Catmull-Rom filtering. Transparency is preserved for PNG, WebP, JP
 
 ### Quick and batch buttons
 
-One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` buttons appear on the image page and in the multi-select bar. They use your configured default `quality`, `skip_same`, and `allow_recipe_loss` settings.
+One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` buttons appear on the image page and in the multi-select bar. They use your configured default `quality`, `skip_same`, `allow_recipe_loss`, and `lossless_jpeg` settings.
 
 ### Quality behavior
 
@@ -77,9 +78,11 @@ One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` butto
 |---|---|---|
 | **JPEG** | Go `image/jpeg` (4:2:0) | Quality 100 (4:2:0) |
 | **WebP** | Lossy (`libwebp` via `gen2brain/webp`) | Lossless (Exact RGB) |
-| **JPEG XL** | `cjxl -q Q -e 7` or `jixel-cli -q Q -e 7` | Mathematically lossless (`-q 100`) |
+| **JPEG XL** | `cjxl -q Q -e 7` or `jixel-cli -q Q -e 7`; JPEG sources with no resize are losslessly transcoded by default (`-j 1`, quality ignored) | Mathematically lossless pixel encoding (`-q 100`); JPEG sources with no resize still use lossless transcoding unless `lossless_jpeg` is disabled |
 | **AVIF** | `avifenc -q Q -y 444` | `avifenc --lossless -y 444` |
 | **PNG** | Ignored (always lossless) | Ignored (always lossless) |
+
+With `lossless_jpeg` enabled (default), a JPEG source with no resize is losslessly transcoded (`cjxl -j 1` / `jixel-cli -j 1`, no quality flag) and its original bitstream and metadata are preserved in the JXL. The quality setting applies only when resizing, when the JPEG cannot be transcoded losslessly (e.g. CMYK), or when `lossless_jpeg` is disabled. Converting JXL → JPEG with no resize reconstructs the original JPEG byte-for-byte when the JXL carries JPEG reconstruction data (`jbrd`); otherwise (or when `lossless_jpeg` is disabled) pixels are re-encoded at the selected quality. Resizing always re-encodes pixels at the selected quality.
 
 ## Prompt / Recipe-Loss Protection
 
@@ -90,10 +93,12 @@ After a file is replaced, Monbooru re-reads generation metadata from the new for
 | **PNG** | Kept | Kept | Stored in `parameters`, `prompt`, and `workflow` text chunks. |
 | **WebP** | Kept | Kept | A1111 in EXIF `UserComment`; ComfyUI in `Model` (`prompt:`) and `Make` (`workflow:`). |
 | **JPEG** | Kept | Lost | A1111 in EXIF `UserComment`. ComfyUI is still written to `Make`/`Model` for round-trips, but Monbooru doesn't read it from JPEG. |
-| **JPEG XL** | Lost | Lost | Prompts stay embedded in EXIF (along with XMP/ICC), so converting back with this plugin restores them, though Monbooru clears recipe rows meanwhile. |
+| **JPEG XL** | Lost | Lost | Prompts stay embedded in EXIF (along with XMP/ICC), so converting back with this plugin restores them, though Monbooru clears recipe rows meanwhile. Lossless JPEG → JXL keeps the original JPEG and its metadata, and lossless JXL → JPEG reconstruction restores the exact original JPEG. |
 | **AVIF** | Lost | Lost | Same as JPEG XL. |
 
 If an image's `source_type` includes `a1111` or `comfyui` and the target format drops it, conversion is skipped with a warning before any work begins unless you check **Allow recipe loss** (in the Convert box) or enable `allow_recipe_loss` (for quick/batch buttons).
+
+JPEG → JPEG XL still requires **Allow recipe loss** (or `allow_recipe_loss` for quick/batch) when Monbooru has stored prompts, because Monbooru does not parse recipes from JXL directly. The original JPEG and its metadata (including SD prompts) are preserved inside the JXL and restored by lossless JXL → JPEG reconstruction.
 
 Because prompts are carried in EXIF across formats, round-trips like `PNG → JXL → PNG` and `WebP → AVIF → WebP` recover the prompt text.
 
@@ -106,6 +111,7 @@ Because prompts are carried in EXIF across formats, round-trips like `PNG → JX
 | `skip_same` | bool | `true` | Skip images already in the target format when no resize is requested. |
 | `allow_recipe_loss` | bool | `false` | Allow quick/batch buttons to convert even if Monbooru will stop reading stored SD/ComfyUI prompts. |
 | `jxl_encoder` | choice (`auto`, `libjxl`, `jixel`) | `auto` | `auto` prefers reference `cjxl` and falls back to `jixel-cli`; `libjxl` or `jixel` forces one. Decoding always uses `djxl`. |
+| `lossless_jpeg` | bool | `true` | Losslessly transcode JPEG ↔ JPEG XL when no resize is requested. JPEG → JXL uses `-j 1` (quality ignored) and preserves the original JPEG and its metadata; JXL → JPEG restores the original JPEG byte-for-byte when `jbrd` reconstruction data is present. Resizing or non-transcodable JPEGs (e.g. CMYK) fall back to pixel re-encoding with a warning. Disable to always re-encode pixels at the selected quality. |
 | `max_megapixels` | int (`0–100000`) | `100` | Reject images whose source or output exceeds this megapixel limit (`0` disables it). |
 | `tools_dir` | text | *(empty)* | Optional custom folder holding external encoders (or `libjxl/` and `libavif/` subfolders). Empty uses the plugin's own folder. |
 
@@ -144,10 +150,11 @@ Metadata parsing is deliberately tolerant: malformed chunks or boxes are skipped
 - **AVIF color tags:** `colr/nclx` (CICP) is inspected. If an AVIF has no ICC profile and uses non-sRGB primaries/transfer (e.g., Rec.2020/PQ), conversion is skipped with a reason because `avifdec` does not convert those pixels.
 - **XMP:** Read/written via PNG `iTXt` (`XML:com.adobe.xmp`), JPEG `APP1`, WebP `XMP `, JXL `xml ` boxes (plain or Brotli-compressed `brob`), AVIF XMP items, `cjxl -x xmp=`, and `avifenc --xmp`.
 - **PNG text chunks:** `tEXt`, `zTXt`, and `iTXt` are read. For PNG outputs, `parameters`, `prompt`, and `workflow` are written first, followed by remaining chunks (Latin-1 as `tEXt`, Unicode as `iTXt`). Extra chunks are dropped with a warning on non-PNG targets.
-- **IPTC / Photoshop IRB:** Preserved only for `JPEG → JPEG`; dropped with a warning for other targets.
+- **Lossless JPEG ↔ JXL:** When lossless transcoding is used, JPEG → JXL carries the original JPEG bitstream and its metadata (EXIF, XMP, ICC, IPTC) automatically in JPEG XL reconstruction data — no `-x` metadata flags are used. JXL → JPEG checks for a `jbrd` reconstruction box; when present, `djxl` reconstructs the original JPEG and the normal metadata rebuilding step is bypassed, restoring the exact original bytes. If reconstruction fails, the plugin falls back to pixel re-encoding with a warning. Resizing always re-encodes pixels through the normal metadata path.
+- **IPTC / Photoshop IRB:** Preserved only for `JPEG → JPEG`; dropped with a warning for other targets, except that lossless JPEG → JXL carries the original JPEG's IPTC inside the preserved JPEG bitstream and lossless JXL → JPEG restores it.
 - **JPEG size limits:** Each `APP1` segment holds at most 65,533 bytes. If EXIF is oversized, `Make`/`Model` (typically large ComfyUI JSON) are dropped first; if still too large, EXIF is dropped with a warning. Oversized XMP/IPTC are dropped with a warning. ICC is split across `APP2` chunks.
 - **WebP container:** Re-wrapped in an extended `VP8X` container when ICC/EXIF/XMP are present, with alpha flags set from `ALPH`/`VP8L`/source flags.
-- **JXL / AVIF embedding:** Reference `cjxl` runs with `--container=1 --compress_boxes=0` and `-x exif=`/`xmp=`/`icc_pathname=`. `jixel-cli` receives `--exif`, `--xmp`, and `--icc-profile`. `avifenc` receives `--exif`, `--xmp`, and `--icc`. Reading JXL supports both plain `Exif`/`xml ` boxes and Brotli-compressed `brob` boxes.
+- **JXL / AVIF embedding:** Reference `cjxl` runs with `--container=1 --compress_boxes=0` and `-x exif=`/`xmp=`/`icc_pathname=`. `jixel-cli` receives `--exif`, `--xmp`, and `--icc-profile`. `avifenc` receives `--exif`, `--xmp`, and `--icc`. Reading JXL supports both plain `Exif`/`xml ` boxes and Brotli-compressed `brob` boxes. (Lossless JPEG → JXL uses `-j 1` without separate metadata flags, since the original JPEG carries its own metadata.)
 
 </details>
 
@@ -161,6 +168,9 @@ Metadata parsing is deliberately tolerant: malformed chunks or boxes are skipped
 - **EXIF MakerNote:** Kept as opaque bytes, so vendors using absolute internal offsets may show stale offsets after EXIF rebuilding.
 - **Static images only:** No frame extraction for animations.
 - **JPEG `APP1` cap:** Very large EXIF prompts or XMP payloads exceeding 64 KiB are dropped with a warning.
+- **Lossless JXL → JPEG is JPEG-origin only:** Only JPEGs transcoded into JXL with JPEG reconstruction data (`jbrd`) can be restored byte-for-byte; JXL files from other sources (or without reconstruction data) are re-encoded from pixels at the selected quality.
+- **Lossless JPEG transcoding fallback:** JPEGs that cannot be losslessly transcoded (e.g. CMYK or unsupported JPEG modes) fall back to pixel re-encoding with a warning.
+- **Resizing re-encodes:** Any resize disables the lossless JPEG ↔ JXL path and re-encodes pixels at the selected quality.
 
 ## Development
 
@@ -172,7 +182,7 @@ CGO_ENABLED=0 go build -o image-converter-go .
 monbooru plugin check .
 ```
 
-The test suite covers EXIF round-trips, PNG/JPEG/WebP/JXL/AVIF metadata parsing and writing (including `brob` boxes and AVIF CICP), pixel orientation/resizing/encoding, policy and form parsing, pixel limits, task summaries, tool discovery, encoder selection, and JXL encode/decode round-trips. Tests requiring external tools skip automatically when those binaries aren't installed; set `MONBOORU_CONVERTER_TOOLS` to a folder containing them to run the full suite.
+The test suite covers EXIF round-trips, PNG/JPEG/WebP/JXL/AVIF metadata parsing and writing (including `brob` boxes and AVIF CICP), pixel orientation/resizing/encoding, policy and form parsing, pixel limits, task summaries, tool discovery, encoder selection, JXL encode/decode round-trips, and lossless JPEG ↔ JXL transcoding (including `-j 1` argument construction, `jbrd` box detection, and byte-exact JPEG → JXL → JPEG round-trips). Tests requiring external tools skip automatically when those binaries aren't installed; set `MONBOORU_CONVERTER_TOOLS` to a folder containing them to run the full suite.
 
 ## License
 
