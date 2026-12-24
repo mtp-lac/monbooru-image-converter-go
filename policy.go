@@ -67,7 +67,7 @@ func settingInt(s monplug.Settings, key string) (int, bool) {
 	return int(v), true
 }
 
-// ParseForm validates the values of the Convert box form. Missing int fields
+// ParseForm validates the values of the Convert popup form. Missing int fields
 // are omitted by monbooru and mean 0 (keep the source dimension).
 func ParseForm(form monplug.Settings, cfg Config) (ConvertRequest, error) {
 	target := cfg.DefaultFormat

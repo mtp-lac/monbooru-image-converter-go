@@ -1,5 +1,5 @@
 contract        = 2
-version         = "1.3.0"
+version         = "1.4.0"
 description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata, with lossless JPEG ↔ JXL transcoding and optional jpegli JPEG encoding."
 command         = "./image-converter-go"
 command_windows = "./image-converter-go.exe"
@@ -7,11 +7,12 @@ command_windows = "./image-converter-go.exe"
 grants = ["read", "write"]
 
 [[slot]]
-id    = "panel"
-slot  = "detail-panel"
+id    = "convert"
+slot  = "detail-actions"
 label = "Convert"
+mode  = "open"
 media = "image"
-path  = "/panel/{gallery}/{image_id}"
+path  = "/convert/{gallery}/{image_id}?back={back_url}"
 
 [[slot]]
 id    = "to-webp"
@@ -101,7 +102,7 @@ path  = "/status"
 [settings.format]
 type    = "choice"
 label   = "Default format"
-hint    = "Used by the Convert box when it opens."
+hint    = "Used by the Convert popup when it opens."
 default = "webp"
 choices = ["webp", "jpeg", "png", "jxl", "avif"]
 

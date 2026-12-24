@@ -54,9 +54,8 @@ func newPlugin() *plugin {
 	p.state.Store(&init)
 
 	base.OnSettings = p.applySettings
-	base.Panel("/panel/{gallery}/{image_id}", p.panel)
+	base.Handle("/convert/{gallery}/{image_id}", p.convertPage)
 	base.Status("/status", p.status)
-	base.Relay("/convert", p.convertForm)
 	for _, target := range []Format{FormatWebP, FormatJPEG, FormatPNG, FormatJXL, FormatAVIF} {
 		base.Relay("/convert/"+string(target), p.quickHandler(target))
 	}
@@ -204,44 +203,6 @@ func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click
 		}
 		return monplug.Reply{Message: truncateRunes(fmt.Sprintf("Converting %d image(s) to %s...", len(ids), label), 200)}, nil
 	}
-}
-
-func (p *plugin) convertForm(ctx context.Context, click monplug.Click) (monplug.Reply, error) {
-	ids := click.Scope.ImageIDs
-	if len(ids) != 1 {
-		return monplug.Reply{Warn: true, Message: "Use the Convert box on a single image."}, nil
-	}
-	cfg := p.config()
-	req, err := ParseForm(click.Form, cfg)
-	if err != nil {
-		return monplug.Reply{Warn: true, Message: truncateRunes(err.Error(), 200)}, nil
-	}
-	req.Gallery = click.Gallery
-	req.ImageID = ids[0]
-
-	info, err := p.converter().ImageInfo(ctx, click.Gallery, ids[0])
-	if err != nil {
-		return monplug.Reply{}, err
-	}
-	req.Info = &info
-	if reply, stop := preflightReply(info, req, cfg.MaxMegapixels); stop {
-		return reply, nil
-	}
-	if ShouldRunSync(info, req) {
-		res, err := p.converter().Convert(ctx, req)
-		if err != nil {
-			return monplug.Reply{}, err
-		}
-		return replyForResult(res), nil
-	}
-
-	label := formatName(req.Target)
-	task, err := p.Task(ctx, truncateRunes("convert to "+label, 40), 1)
-	if err != nil {
-		return monplug.Reply{}, err
-	}
-	p.Go(func(ctx context.Context) { p.runTask(ctx, task, click.Gallery, []ConvertRequest{req}) })
-	return monplug.Reply{Message: truncateRunes("Converting to "+label+"...", 200)}, nil
 }
 
 func (p *plugin) runTask(ctx context.Context, task *monplug.Task, gallery string, reqs []ConvertRequest) {

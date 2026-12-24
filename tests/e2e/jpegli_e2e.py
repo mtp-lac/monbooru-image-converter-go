@@ -3,9 +3,11 @@
 import html as htmlmod
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import time
+import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[2]
 DEV = ROOT.parent / ".dev"
@@ -56,13 +58,23 @@ def add_fixture(name):
 
 
 def convert_form(iid, **fields):
-    _, page = d.panel(iid)
-    handle = d.panel_handle(page)
-    data = {"slot": "panel", "handle": handle, "ids": str(iid), "set_quality": "90",
-            "set_ratio": "1", "set_allow_recipe_loss": "1"}
+    data = {"quality": "90", "width": "0", "height": "0", "ratio": "1",
+            "allow_recipe_loss": "1"}
     data.update(fields)
-    _, headers, _ = d.relay(data)
-    return d.flash(headers)
+    back = urllib.parse.quote(f"http://127.0.0.1:8465/images/{iid}", safe="")
+    _, _, body = d.req("POST", f"/plugins/image-converter-go/convert/default/{iid}?back={back}", data)
+    text = htmlmod.unescape(body.decode())
+    for cls, label in (("warn", ""), ("error", "error: ")):
+        m = re.search(r'<p class="alert ' + cls + r'">(.*?)</p>', text, re.S)
+        if m:
+            return label + m.group(1)
+    return "converted"
+
+
+def convert_page(iid):
+    back = urllib.parse.quote(f"http://127.0.0.1:8465/images/{iid}", safe="")
+    _, _, body = d.req("GET", f"/plugins/image-converter-go/convert/default/{iid}?back={back}")
+    return htmlmod.unescape(body.decode())
 
 
 def jpeg_components(data):
@@ -118,15 +130,14 @@ def main():
 
 
 def run_checks(iid, path):
-    _, panel = d.panel(iid)
-    panel = htmlmod.unescape(panel)
-    assert "JPEG (" in panel, panel[:1200]
-    has_jpegli = "JPEG (jpegli) ready" in panel
-    print("encoder status:", next(line.strip() for line in panel.splitlines() if "JPEG (" in line))
+    page = convert_page(iid)
+    assert "JPEG (" in page, page[:1200]
+    has_jpegli = "JPEG (jpegli) ready" in page
+    print("encoder status:", next(line.strip() for line in page.splitlines() if "JPEG (" in line))
 
     # The Go backend remains available and produces a decodable JPEG.
     save_settings(set_jpeg_encoder="go")
-    flash = convert_form(iid, set_format="jpeg", set_width="64", set_quality="90")
+    flash = convert_form(iid, format="jpeg", width="64", quality="90")
     print("go q90:", flash[:180])
     info = d.wait_type(iid, "jpeg", timeout=90)
     go_data = open(os.path.join(GALLERY, "jpegli-e2e.jpg"), "rb").read()
@@ -139,7 +150,7 @@ def run_checks(iid, path):
         # Force cjpegli and cover its quality-driven sampling and progressive output.
         save_settings(set_jpeg_encoder="jpegli")
         for quality, expected_sampling in ((90, (1, 1)), (50, (2, 2)), (100, (1, 1))):
-            flash = convert_form(iid, set_format="jpeg", set_width="64", set_quality=str(quality))
+            flash = convert_form(iid, format="jpeg", width="64", quality=str(quality))
             print(f"jpegli q{quality}:", flash[:180])
             d.wait_type(iid, "jpeg", timeout=90)
             data = open(os.path.join(GALLERY, "jpegli-e2e.jpg"), "rb").read()
@@ -152,7 +163,7 @@ def run_checks(iid, path):
         # A forced unavailable encoder reports a clear error and leaves the file intact.
         save_settings(set_jpeg_encoder="jpegli")
         before = open(os.path.join(GALLERY, "jpegli-e2e.jpg"), "rb").read()
-        flash = convert_form(iid, set_format="jpeg", set_width="64", set_quality="90")
+        flash = convert_form(iid, format="jpeg", width="64", quality="90")
         print("forced missing jpegli:", flash[:200])
         assert "needs cjpegli" in flash, flash
         assert open(os.path.join(GALLERY, "jpegli-e2e.jpg"), "rb").read() == before

@@ -11,7 +11,7 @@ This plugin replaces files in place using Monbooru's plugin contract 2, so every
 - **Metadata preservation (best effort):** Keeps EXIF, ICC color profiles, XMP packets, AI generation prompts (A1111 & ComfyUI), extra PNG text chunks (PNG targets), and IPTC/Photoshop data (JPEG targets).
 - **Lossless JPEG ↔ JXL by default:** With `lossless_jpeg` enabled and no resize requested, JPEG → JPEG XL losslessly transcodes the original JPEG (quality is ignored), and JPEG XL → JPEG restores the exact original bytes when the JXL carries JPEG reconstruction data (`jbrd`). Unsupported JPEGs (e.g. CMYK) and failed reconstructions fall back to pixel re-encoding with a warning.
 - **Optional jpegli JPEG encoder:** Pixel-encoded JPEG output can use `cjpegli` from jpegli-redux when installed, or the built-in Go encoder. The `jpeg_encoder` setting chooses `auto` (prefer `cjpegli`, fall back to Go), `jpegli` (require `cjpegli`), or `go` (built-in only).
-- **Native UI:** Includes a full **Convert** box on the image page (format, quality, resize with aspect-ratio lock, and recipe-loss override), one-click `→ Format` buttons on image pages and the selection bar, and a footer status showing whether external encoders are ready.
+- **Native UI:** A **Convert** button on the image page opens a popup with format, quality, resize with aspect-ratio lock, and recipe-loss override. One-click `→ Format` buttons sit beside it and in the selection bar, and a footer status shows whether external encoders are ready.
 - **Smart background jobs:** Small single-image conversions finish immediately; batches, large images, and JXL/AVIF jobs run as background Monbooru tasks with progress, cancellation, and a completion summary.
 - **Safety guard for prompts:** Warns and blocks conversions that would hide stored A1111/ComfyUI prompts from Monbooru unless you explicitly allow it.
 
@@ -59,9 +59,9 @@ monbooru plugin check path/to/image-converter-go
 
 ## Usage
 
-### Convert box (image page)
+### Convert popup (image page)
 
-Displays the current format, dimensions, file size, stored prompt families, and encoder status, along with:
+Click **Convert** on the image page to open a popup showing the current format, dimensions, file size, stored prompt families, and encoder status, along with:
 
 - **Format:** Target output format.
 - **Quality:** `1–100` (see [Quality behavior](#quality-behavior) below). Ignored for lossless JPEG ↔ JXL without resizing.
@@ -109,7 +109,7 @@ After a file is replaced, Monbooru re-reads generation metadata from the new for
 | **JPEG XL** | Lost | Lost | Prompts stay embedded in EXIF (along with XMP/ICC), so converting back with this plugin restores them, though Monbooru clears recipe rows meanwhile. Lossless JPEG → JXL keeps the original JPEG and its metadata, and lossless JXL → JPEG reconstruction restores the exact original JPEG. |
 | **AVIF** | Lost | Lost | Same as JPEG XL. |
 
-If an image's `source_type` includes `a1111` or `comfyui` and the target format drops it, conversion is skipped with a warning before any work begins unless you check **Allow recipe loss** (in the Convert box) or enable `allow_recipe_loss` (for quick/batch buttons).
+If an image's `source_type` includes `a1111` or `comfyui` and the target format drops it, conversion is skipped with a warning before any work begins unless you check **Allow recipe loss** (in the Convert popup) or enable `allow_recipe_loss` (for quick/batch buttons).
 
 JPEG → JPEG XL still requires **Allow recipe loss** (or `allow_recipe_loss` for quick/batch) when Monbooru has stored prompts, because Monbooru does not parse recipes from JXL directly. The original JPEG and its metadata (including SD prompts) are preserved inside the JXL and restored by lossless JXL → JPEG reconstruction.
 
@@ -119,8 +119,8 @@ Because prompts are carried in EXIF across formats, round-trips like `PNG → JX
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `format` | choice (`webp`, `jpeg`, `png`, `jxl`, `avif`) | `webp` | Default format preselected in the Convert box. |
-| `quality` | int (`1–100`) | `90` | Quality for quick/batch buttons and default in the Convert box. |
+| `format` | choice (`webp`, `jpeg`, `png`, `jxl`, `avif`) | `webp` | Default format preselected in the Convert popup. |
+| `quality` | int (`1–100`) | `90` | Quality for quick/batch buttons and default in the Convert popup. |
 | `skip_same` | bool | `true` | Skip images already in the target format when no resize is requested. |
 | `allow_recipe_loss` | bool | `false` | Allow quick/batch buttons to convert even if Monbooru will stop reading stored SD/ComfyUI prompts. |
 | `jxl_encoder` | choice (`auto`, `libjxl`, `jixel`) | `auto` | `auto` prefers reference `cjxl` and falls back to `jixel-cli`; `libjxl` or `jixel` forces one. Decoding always uses `djxl`. |
@@ -140,14 +140,14 @@ The plugin searches for encoder binaries in this order:
 
 Within each location, it checks both the root folder and `libjxl/`, `libavif/` and `jpegli/` subfolders for `cjxl`, `jixel-cli`, `jixel`, `djxl`, `jxlinfo`, `avifenc`, `avifdec`, and `cjpegli` (and `.exe` equivalents on Windows). Nothing else is scanned and nothing is downloaded. Tools added later are picked up when you save settings or within 30 seconds while the toolchain is incomplete. A missing `cjpegli` does **not** keep the toolchain incomplete under `auto` or `go` (Go encoding works without it); it does while `jpeg_encoder = "jpegli"` is forced.
 
-If JXL or AVIF tools are missing, PNG/JPEG/WebP still work normally, and JPEG works with whichever encoder is selected — the footer status shows which toolchain is unavailable and warns when an explicitly forced `jpegli` encoder is missing. The Convert box's **Encoders** line reports the active JPEG backend (`JPEG (jpegli) ready`, `JPEG (Go)`, or `JPEG (jpegli) missing`).
+If JXL or AVIF tools are missing, PNG/JPEG/WebP still work normally, and JPEG works with whichever encoder is selected — the footer status shows which toolchain is unavailable and warns when an explicitly forced `jpegli` encoder is missing. The Convert popup's **Encoders** line reports the active JPEG backend (`JPEG (jpegli) ready`, `JPEG (Go)`, or `JPEG (jpegli) missing`).
 
 > **How encoders are identified:** Every candidate is probed with its help/version flag (`-V`, except `jxlinfo` and `cjpegli`, which use `-h`). Reference `libjxl` prints `cjxl v…` / `the JPEG XL Project`, while `jixel-cli` prints `jixel-cli …` (even if renamed to `cjxl.exe`). If both exist in the same folder, both are recorded and the `jxl_encoder` setting chooses which one encodes. `djxl` must always be reference `libjxl`. For `cjpegli`, the plugin runs `-h` and accepts the help only when it mentions both `compressed JPEG output file` and `--chroma_subsampling` (case-insensitive) and does not mention `JPEG XL` — this excludes the unrelated `cjpegli` shipped by libjxl 0.12.0, which encodes JPEG XL, not JPEG.
 
 ## How It Behaves
 
 - **Instant vs. background:** Single PNG/JPEG/WebP → PNG/JPEG/WebP conversions run synchronously only when both source and output are **≤ 2 megapixels**. Everything else (batches, larger images, or JXL/AVIF inputs/outputs) runs as a background task with progress, cancellation, a 15-minute timeout per image, and a summary (`converted N, skipped N, failed N to FORMAT` plus the first error, skip reason, or warning).
-- **Skipping & unsupported media:** When `skip_same` is on and no resize is set, matching formats are skipped before downloading. Non-image library types (GIF, video, CBZ, comics) are rejected before downloading; slots use `media = "image"`. The Convert box can still re-encode to the same format when width/height are specified.
+- **Skipping & unsupported media:** When `skip_same` is on and no resize is set, matching formats are skipped before downloading. Non-image library types (GIF, video, CBZ, comics) are rejected before downloading; slots use `media = "image"`. The Convert popup can still re-encode to the same format when width/height are specified.
 - **Pixel limit:** `max_megapixels` (default `100`) is checked before downloading (when Monbooru knows dimensions) and again after decoding / before encoding.
 - **Duplicate detection:** If the converted output is byte-identical to another image in Monbooru, Monbooru returns `409 already_exists` and the plugin reports it for that image.
 - **Upload size cap:** Monbooru's `max_file_size_mb` setting applies to the replaced file.
