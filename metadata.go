@@ -6,10 +6,11 @@ import (
 )
 
 const (
-	metaKeyParameters = "parameters"
-	metaKeyPrompt     = "prompt"
-	metaKeyWorkflow   = "workflow"
-	metaKeyXMP        = "XML:com.adobe.xmp"
+	metaKeyParameters   = "parameters"
+	metaKeyPrompt       = "prompt"
+	metaKeyWorkflow     = "workflow"
+	metaKeyXMP          = "XML:com.adobe.xmp"
+	extraPNGTextWarning = "extra PNG text chunks are kept only in PNG"
 )
 
 // ExtractMetadata reads whatever metadata is available from an encoded image.
@@ -214,7 +215,7 @@ func PrepareMetadata(meta *Metadata, target Format, width, height int) []string 
 			if k == metaKeyParameters || k == metaKeyPrompt || k == metaKeyWorkflow || k == metaKeyXMP {
 				continue
 			}
-			addWarning("extra PNG text chunks are kept only in PNG")
+			addWarning(extraPNGTextWarning)
 			break
 		}
 	}

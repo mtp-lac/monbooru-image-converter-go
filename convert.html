@@ -13,36 +13,37 @@
 <style>
  * { box-sizing: border-box; }
  html, body { margin: 0; padding: 0; }
- body { background: var(--bg); color: var(--fg); font: 13px/1.5 var(--font-mono); padding: 18px; }
- main { max-width: 820px; margin: 0 auto; }
- .title-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 10px; }
- h1 { font-size: 16px; font-weight: 600; margin: 0; }
+ body { background: var(--bg); color: var(--fg); font: 12px/1.45 var(--font-mono); padding: 12px 14px; }
+ main { max-width: 640px; margin: 0 auto; }
+ .title-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+ h1 { font-size: 15px; font-weight: 600; margin: 0; }
  a { color: var(--plugin); }
  .back { font-size: 12px; color: var(--fg-dim); text-decoration: none; }
  .back:hover { color: var(--fg); }
- .meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 12px; padding: 10px 12px; background: var(--bg-surface); border: 1px solid var(--border); }
+ .meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0 0 8px; padding: 7px 9px; background: var(--bg-surface); border: 1px solid var(--border); }
  .meta div { min-width: 0; }
- .meta dt { color: var(--fg-dim); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }
+ .meta dt { color: var(--fg-dim); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 1px; }
  .meta dd { margin: 0; overflow-wrap: anywhere; }
- .hint { color: var(--fg-dim); font-size: 12px; margin: 6px 0; }
- .alert { margin: 0 0 10px; padding: 8px 10px; border: 1px solid; }
+ .hint { color: var(--fg-dim); font-size: 11px; line-height: 1.4; margin: 0; }
+ .notes { display: flex; flex-direction: column; gap: 3px; margin: 8px 0 0; padding: 6px 8px; border-left: 2px solid var(--warning); background: color-mix(in srgb, var(--warning) 7%, transparent); }
+ .alert { margin: 0 0 8px; padding: 6px 8px; border: 1px solid; }
  .alert.error { border-color: var(--error); color: var(--error); }
  .alert.warn { border-color: var(--warning); color: var(--warning); }
- form { margin-top: 12px; }
- .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
- label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
- label small { color: var(--fg-dim); font-size: 11px; }
- input[type=number], input[type=text], select { font: inherit; color: var(--fg); background: var(--bg-input); border: 1px solid var(--border); padding: 6px 8px; width: 100%; }
+ form { margin-top: 0; }
+ .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; }
+ label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; }
+ label small { color: var(--fg-dim); font-size: 10px; }
+ input[type=number], input[type=text], select { font: inherit; color: var(--fg); background: var(--bg-input); border: 1px solid var(--border); padding: 4px 6px; width: 100%; }
  input:focus, select:focus { outline: 1px solid var(--plugin); outline-offset: -1px; }
- .checks { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
- .checks label { flex-direction: row; align-items: baseline; gap: 6px; font-size: 12px; }
- .hint-inline { color: var(--fg-dim); font-size: 11px; }
- .actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
- button, .cancel { font: inherit; color: var(--fg); background: color-mix(in srgb, var(--fg) 10%, transparent); border: 1px solid transparent; padding: 6px 14px; cursor: pointer; text-decoration: none; }
+ .checks { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0; }
+ .checks label { flex-direction: row; align-items: baseline; gap: 6px; font-size: 11px; }
+ .hint-inline { color: var(--fg-dim); font-size: 10px; }
+ .actions { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+ button, .cancel { font: inherit; color: var(--fg); background: color-mix(in srgb, var(--fg) 10%, transparent); border: 1px solid transparent; padding: 5px 12px; cursor: pointer; text-decoration: none; }
  button:hover, .cancel:hover { background: color-mix(in srgb, var(--fg) 19%, transparent); }
  button.primary { color: var(--plugin); background: color-mix(in srgb, var(--plugin) 16%, transparent); }
  button.primary:hover { background: color-mix(in srgb, var(--plugin) 28%, transparent); }
- @media (max-width: 560px) { .meta { grid-template-columns: 1fr; } .grid { grid-template-columns: 1fr; } }
+ @media (max-width: 520px) { .meta { grid-template-columns: 1fr; } .grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -65,8 +66,6 @@
   {{if .Warning}}<p class="alert warn">{{.Warning}}</p>{{end}}
 
   {{if .HasInfo}}
-  <p class="hint">PNG and WebP keep SD + ComfyUI prompts; JPEG keeps SD only; JPEG XL and AVIF keep neither in Monbooru.</p>
-  {{if .LosslessJPEG}}<p class="hint">JPEG → JPEG XL is lossless by default when no resize is requested; the original JPEG (and its metadata) is preserved and restored when converting back to JPEG.</p>{{end}}
   <form method="post">
     <div class="grid">
       <label>Format
@@ -89,6 +88,10 @@
       <label><input type="checkbox" name="ratio" id="ratio"{{if .LockRatio}} checked{{end}}> Lock aspect ratio</label>
       <label><input type="checkbox" name="allow_recipe_loss"{{if .AllowRecipeLoss}} checked{{end}}> Allow recipe loss <span class="hint-inline">Needed when the target format drops stored SD/ComfyUI prompts.</span></label>
     </div>
+    <div class="notes">
+      <p class="hint">PNG and WebP keep SD + ComfyUI prompts; JPEG keeps SD only; JPEG XL and AVIF keep neither in Monbooru. Extra PNG text chunks are kept only in PNG.</p>
+      {{if .LosslessJPEG}}<p class="hint">JPEG → JPEG XL is lossless by default when no resize is requested; the original JPEG (and its metadata) is preserved and restored when converting back to JPEG.</p>{{end}}
+    </div>
     <div class="actions">
       <button type="submit" class="primary">Convert</button>
       <a class="cancel" href="{{.Back}}">Cancel</a>
@@ -98,6 +101,35 @@
 </main>
 <script>
 (function () {
+  function fitFrame() {
+    try {
+      var frame = window.frameElement;
+      if (!frame) return;
+      var dlg = frame.closest ? frame.closest('dialog') : null;
+      if (dlg) {
+        dlg.style.width = 'min(660px, 94vw)';
+        dlg.style.maxWidth = '94vw';
+      }
+      var viewport = (window.parent && window.parent.innerHeight) || window.innerHeight || 800;
+      var limit = Math.round(viewport * 0.86);
+      var content = Math.ceil(Math.max(document.body.offsetHeight, document.body.scrollHeight)) + 2;
+      frame.style.height = Math.min(content, limit) + 'px';
+      requestAnimationFrame(function () {
+        try {
+          var overflow = document.documentElement.scrollHeight - frame.clientHeight;
+          if (overflow > 0 && frame.clientHeight < limit) {
+            frame.style.height = Math.min(frame.clientHeight + overflow + 2, limit) + 'px';
+          }
+        } catch (e) { /* ignore */ }
+      });
+    } catch (e) { /* opened on its own, or the parent is not readable */ }
+  }
+  if (window.frameElement) {
+    fitFrame();
+    window.addEventListener('load', fitFrame);
+    window.addEventListener('resize', fitFrame);
+  }
+
   var ratio = document.getElementById('ratio');
   var width = document.querySelector('input[name="width"]');
   var height = document.querySelector('input[name="height"]');

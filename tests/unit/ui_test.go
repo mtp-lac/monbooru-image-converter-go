@@ -131,6 +131,15 @@ func TestConvertPageTemplate(t *testing.T) {
 			t.Errorf("template output missing %q", want)
 		}
 	}
+	note := strings.Index(out, "Extra PNG text chunks are kept only in PNG.")
+	form := strings.Index(out, `<form method="post">`)
+	formEnd := strings.Index(out, `</form>`)
+	if note < 0 || form < 0 || note < form || note > formEnd {
+		t.Error("PNG text-chunk note should be inside the Convert form")
+	}
+	if !strings.Contains(out, "dlg.style.width = 'min(660px, 94vw)'") || !strings.Contains(out, "frame.style.height") {
+		t.Error("template should fit the popup dialog to the compact content")
+	}
 }
 
 func TestConvertPageTemplateShowsRefusal(t *testing.T) {
