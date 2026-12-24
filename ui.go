@@ -116,7 +116,7 @@ func (p *plugin) convertPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	applyFormToView(&view, form)
-	reply, err := p.convertImage(r.Context(), gallery, id, info, form, true)
+	reply, err := p.convertImage(r.Context(), gallery, id, info, form)
 	if err != nil {
 		view.Error = err.Error()
 		renderConvertPage(w, view)
@@ -180,7 +180,7 @@ func applyFormToView(v *convertPageView, form monplug.Settings) {
 
 // convertImage runs the one-image conversion shared by the popup form and the
 // old relay form: preflight, then a synchronous conversion or a background task.
-func (p *plugin) convertImage(ctx context.Context, gallery string, id int64, info ImageInfo, form monplug.Settings, extraPNGWarningInUI bool) (monplug.Reply, error) {
+func (p *plugin) convertImage(ctx context.Context, gallery string, id int64, info ImageInfo, form monplug.Settings) (monplug.Reply, error) {
 	cfg := p.config()
 	req, err := ParseForm(form, cfg)
 	if err != nil {
@@ -189,7 +189,6 @@ func (p *plugin) convertImage(ctx context.Context, gallery string, id int64, inf
 	req.Gallery = gallery
 	req.ImageID = id
 	req.Info = &info
-	req.ExtraPNGWarningInUI = extraPNGWarningInUI
 
 	if reply, stop := preflightReply(info, req, cfg.MaxMegapixels); stop {
 		return reply, nil

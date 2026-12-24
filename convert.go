@@ -273,14 +273,6 @@ func (c *Converter) Convert(ctx context.Context, req ConvertRequest) (ConvertRes
 	// The fallback reason explains why the requested lossless path did not
 	// run, so it leads the warnings a task summary shows first.
 	warnings = append(append([]string(nil), losslessWarnings...), warnings...)
-	if req.ExtraPNGWarningInUI {
-		for i, warning := range warnings {
-			if warning == extraPNGTextWarning {
-				warnings = append(warnings[:i], warnings[i+1:]...)
-				break
-			}
-		}
-	}
 
 	if err := c.replaceFile(ctx, req.Gallery, req.ImageID, spec, out, &warnings); err != nil {
 		return ConvertResult{}, err

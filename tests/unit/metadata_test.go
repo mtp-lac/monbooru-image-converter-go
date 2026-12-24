@@ -1087,27 +1087,18 @@ func TestPrepareMetadataRecipeSync(t *testing.T) {
 	if e := d.exif.find(exifTagPixelYDimension); e == nil || binary.LittleEndian.Uint32(e.raw) != 384 {
 		t.Fatalf("PixelYDimension not set: %v", e)
 	}
-	if len(warnings) != 2 {
-		t.Fatalf("warnings = %v, want 2 deduplicated", warnings)
-	}
-	if !metaTestHasWarning(warnings, "IPTC/Photoshop metadata is kept only in JPEG") {
-		t.Fatalf("missing IPTC warning: %v", warnings)
-	}
-	if !metaTestHasWarning(warnings, "extra PNG text chunks are kept only in PNG") {
-		t.Fatalf("missing extra text warning: %v", warnings)
+	if len(warnings) != 1 || warnings[0] != "IPTC/Photoshop metadata is kept only in JPEG" {
+		t.Fatalf("warnings = %v, want only the IPTC warning", warnings)
 	}
 
-	// JPEG target keeps IPTC (no IPTC warning), extra chunks still warn.
+	// JPEG target keeps IPTC and silently drops extra text chunks.
 	m2 := &Metadata{
 		IPTC:  []byte("iptc bytes"),
 		Texts: map[string]string{metaKeyParameters: a1111, "Comment": "extra chunk"},
 	}
 	warnings = PrepareMetadata(m2, FormatJPEG, 64, 48)
-	if metaTestHasWarning(warnings, "IPTC/Photoshop metadata is kept only in JPEG") {
-		t.Fatalf("JPEG should not warn about IPTC: %v", warnings)
-	}
-	if !metaTestHasWarning(warnings, "extra PNG text chunks are kept only in PNG") {
-		t.Fatalf("missing extra text warning for JPEG: %v", warnings)
+	if len(warnings) != 0 {
+		t.Fatalf("JPEG should not warn about IPTC or dropped text chunks: %v", warnings)
 	}
 
 	// PNG target: EXIF recipes become text chunks; existing EXIF recipe tags

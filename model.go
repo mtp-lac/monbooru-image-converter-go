@@ -154,7 +154,6 @@ type ConvertRequest struct {
 	AllowRecipeLoss     bool
 	SkipSame            bool
 	Info                *ImageInfo // optional; handlers pass the record they already read
-	ExtraPNGWarningInUI bool       // the Convert popup already notes that extra PNG text chunks are dropped
 }
 
 // ConvertResult reports what happened to one image.

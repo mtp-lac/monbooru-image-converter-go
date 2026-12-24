@@ -6,11 +6,10 @@ import (
 )
 
 const (
-	metaKeyParameters   = "parameters"
-	metaKeyPrompt       = "prompt"
-	metaKeyWorkflow     = "workflow"
-	metaKeyXMP          = "XML:com.adobe.xmp"
-	extraPNGTextWarning = "extra PNG text chunks are kept only in PNG"
+	metaKeyParameters = "parameters"
+	metaKeyPrompt     = "prompt"
+	metaKeyWorkflow   = "workflow"
+	metaKeyXMP        = "XML:com.adobe.xmp"
 )
 
 // ExtractMetadata reads whatever metadata is available from an encoded image.
@@ -209,15 +208,6 @@ func PrepareMetadata(meta *Metadata, target Format, width, height int) []string 
 	}
 	if len(meta.IPTC) > 0 && target != FormatJPEG {
 		addWarning("IPTC/Photoshop metadata is kept only in JPEG")
-	}
-	if target != FormatPNG {
-		for k := range meta.Texts {
-			if k == metaKeyParameters || k == metaKeyPrompt || k == metaKeyWorkflow || k == metaKeyXMP {
-				continue
-			}
-			addWarning(extraPNGTextWarning)
-			break
-		}
 	}
 	return warnings
 }

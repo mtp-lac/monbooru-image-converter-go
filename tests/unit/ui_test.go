@@ -123,6 +123,7 @@ func TestConvertPageTemplate(t *testing.T) {
 		`name="allow_recipe_loss"`,
 		`value="webp" selected`,
 		"PNG · 32×24 · 1.0 KB",
+		"<dt>Arguments</dt><dd>A1111 &#43; ComfyUI</dd>",
 		"A1111 &#43; ComfyUI",
 		"JXL missing, AVIF missing, JPEG (Go)",
 		"http://localhost:8455/images/7",
@@ -130,6 +131,9 @@ func TestConvertPageTemplate(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("template output missing %q", want)
 		}
+	}
+	if strings.Contains(out, "Stored prompts") || strings.Contains(strings.ToLower(out), "stored prompt") {
+		t.Error("template still shows the old Stored prompts label")
 	}
 	note := strings.Index(out, "Extra PNG text chunks are kept only in PNG.")
 	form := strings.Index(out, `<form method="post">`)

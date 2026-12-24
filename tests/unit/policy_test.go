@@ -753,7 +753,7 @@ func TestTaskSummary(t *testing.T) {
 		{"counts only", 2, 0, 0, "WebP", false, "", "", "", "converted 2, skipped 0, failed 0 to WebP"},
 		{"error wins", 1, 1, 1, "JPEG XL", false, "#3: boom", "#2: skipped", "#1: warn", "converted 1, skipped 1, failed 1 to JPEG XL; #3: boom"},
 		{"skip fallback", 0, 2, 0, "AVIF", false, "", "#1: Already AVIF.", "#1: warn", "converted 0, skipped 2, failed 0 to AVIF; #1: Already AVIF."},
-		{"warning fallback", 1, 0, 0, "PNG", false, "", "", "#1: extra PNG text chunks are kept only in PNG", "converted 1, skipped 0, failed 0 to PNG; #1: extra PNG text chunks are kept only in PNG"},
+		{"warning fallback", 1, 0, 0, "PNG", false, "", "", "#1: GRAY ICC profile dropped (output is RGB)", "converted 1, skipped 0, failed 0 to PNG; #1: GRAY ICC profile dropped (output is RGB)"},
 		{"cancelled", 1, 0, 0, "WebP", true, "", "", "", "cancelled: converted 1, skipped 0, failed 0 to WebP"},
 		{"cancelled with error", 0, 0, 1, "WebP", true, "#1: boom", "", "", "cancelled: converted 0, skipped 0, failed 1 to WebP; #1: boom"},
 	}

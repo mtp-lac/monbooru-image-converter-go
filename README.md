@@ -62,7 +62,7 @@ monbooru plugin check path/to/image-converter-go
 
 ### Convert popup (image page)
 
-Click **Convert** on the image page to open a popup showing the current format, dimensions, file size, stored prompt families, and encoder status, along with:
+Click **Convert** on the image page to open a popup showing the current format, dimensions, file size, an **Arguments** row listing the stored prompt families, and encoder status, along with:
 
 - **Format:** Target output format.
 - **Quality:** `1–100` (see [Quality behavior](#quality-behavior) below). Ignored for lossless JPEG ↔ JXL without resizing.
@@ -182,7 +182,7 @@ Metadata parsing is deliberately tolerant: malformed chunks or boxes are skipped
 - **ICC profiles:** Read from PNG `iCCP`, JPEG `APP2`, WebP `ICCP`, AVIF `colr/prof`, or `djxl --icc_out` for JXL. Written to PNG `iCCP`, chunked JPEG `APP2`, WebP `ICCP`, `cjxl -x icc_pathname=`, and `avifenc --icc`. Non-RGB profiles (e.g., CMYK) are dropped with a warning since output pixels are RGB.
 - **AVIF color tags:** `colr/nclx` (CICP) is inspected. If an AVIF has no ICC profile and uses non-sRGB primaries/transfer (e.g., Rec.2020/PQ), conversion is skipped with a reason because `avifdec` does not convert those pixels.
 - **XMP:** Read/written via PNG `iTXt` (`XML:com.adobe.xmp`), JPEG `APP1`, WebP `XMP `, JXL `xml ` boxes (plain or Brotli-compressed `brob`), AVIF XMP items, `cjxl -x xmp=`, and `avifenc --xmp`.
-- **PNG text chunks:** `tEXt`, `zTXt`, and `iTXt` are read. For PNG outputs, `parameters`, `prompt`, and `workflow` are written first, followed by remaining chunks (Latin-1 as `tEXt`, Unicode as `iTXt`). Extra chunks are dropped on non-PNG targets; the Convert popup notes this in the form, while quick/batch conversions report it in their completion notice.
+- **PNG text chunks:** `tEXt`, `zTXt`, and `iTXt` are read. For PNG outputs, `parameters`, `prompt`, and `workflow` are written first, followed by remaining chunks (Latin-1 as `tEXt`, Unicode as `iTXt`). Extra chunks are dropped on non-PNG targets; the Convert popup notes this in the form before starting, and conversions do not repeat it as a completion warning.
 - **Lossless JPEG ↔ JXL:** When lossless transcoding is used, JPEG → JXL carries the original JPEG bitstream and its metadata (EXIF, XMP, ICC, IPTC) automatically in JPEG XL reconstruction data — no `-x` metadata flags are used. JXL → JPEG checks for a `jbrd` reconstruction box; when present, `djxl` reconstructs the original JPEG and the normal metadata rebuilding step is bypassed, restoring the exact original bytes. If reconstruction fails, the plugin falls back to pixel re-encoding with a warning. Resizing always re-encodes pixels through the normal metadata path.
 - **jpegli JPEG:** `cjpegli` does not copy EXIF/XMP/IPTC from its input (and only re-emits an ICC profile if the input had a non-sRGB one). The plugin therefore runs `cjpegli` on a temporary flattened PNG and then embeds EXIF, ICC, XMP and IPTC (including A1111 `UserComment` prompts) through the same `WriteJPEGMetadata` APP1/APP2/APP13 path used by the Go encoder. Opting into jpegli does not weaken metadata preservation.
 - **IPTC / Photoshop IRB:** Preserved only for `JPEG → JPEG`; dropped with a warning for other targets, except that lossless JPEG → JXL carries the original JPEG's IPTC inside the preserved JPEG bitstream and lossless JXL → JPEG restores it.
