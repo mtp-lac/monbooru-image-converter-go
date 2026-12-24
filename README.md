@@ -11,6 +11,7 @@ This plugin replaces files in place using Monbooru's plugin contract 2, so every
 - **Metadata preservation (best effort):** Keeps EXIF, ICC color profiles, XMP packets, AI generation prompts (A1111 & ComfyUI), extra PNG text chunks (PNG targets), and IPTC/Photoshop data (JPEG targets).
 - **Lossless JPEG ↔ JXL by default:** With `lossless_jpeg` enabled and no resize requested, JPEG → JPEG XL losslessly transcodes the original JPEG (quality is ignored), and JPEG XL → JPEG restores the exact original bytes when the JXL carries JPEG reconstruction data (`jbrd`). Unsupported JPEGs (e.g. CMYK) and failed reconstructions fall back to pixel re-encoding with a warning.
 - **Optional jpegli JPEG encoder:** Pixel-encoded JPEG output can use `cjpegli` from jpegli-redux when installed, or the built-in Go encoder. The `jpeg_encoder` setting chooses `auto` (prefer `cjpegli`, fall back to Go), `jpegli` (require `cjpegli`), or `go` (built-in only).
+- **Per-encoder extra arguments:** Separate `cjxl_extra_args`, `jixel_extra_args`, `avifenc_extra_args`, and `cjpegli_extra_args` settings append custom command-line flags to each external encoder independently.
 - **Native UI:** A **Convert** button on the image page opens a popup with format, quality, resize with aspect-ratio lock, and recipe-loss override. One-click `→ Format` buttons sit beside it and in the selection bar, and a footer status shows whether external encoders are ready.
 - **Smart background jobs:** Small single-image conversions finish immediately; batches, large images, and JXL/AVIF jobs run as background Monbooru tasks with progress, cancellation, and a completion summary.
 - **Safety guard for prompts:** Warns and blocks conversions that would hide stored A1111/ComfyUI prompts from Monbooru unless you explicitly allow it.
@@ -72,7 +73,7 @@ Resizing uses Catmull-Rom filtering. Transparency is preserved for PNG, WebP, JP
 
 ### Quick and batch buttons
 
-One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` buttons appear on the image page and in the multi-select bar. They use your configured default `quality`, `skip_same`, `allow_recipe_loss`, `jxl_encoder`, `jpeg_encoder`, and `lossless_jpeg` settings.
+One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` buttons appear on the image page and in the multi-select bar. They use your configured default `quality`, `skip_same`, `allow_recipe_loss`, `jxl_encoder`, `jpeg_encoder`, `lossless_jpeg`, and per-encoder extra-arguments settings.
 
 ### Quality behavior
 
@@ -128,6 +129,10 @@ Because prompts are carried in EXIF across formats, round-trips like `PNG → JX
 | `lossless_jpeg` | bool | `true` | Losslessly transcode JPEG ↔ JPEG XL when no resize is requested. JPEG → JXL uses `-j 1` (quality ignored) and preserves the original JPEG and its metadata; JXL → JPEG restores the original JPEG byte-for-byte when `jbrd` reconstruction data is present. Resizing or non-transcodable JPEGs (e.g. CMYK) fall back to pixel re-encoding with a warning. Disable to always re-encode pixels at the selected quality. |
 | `max_megapixels` | int (`0–100000`) | `100` | Reject images whose source or output exceeds this megapixel limit (`0` disables it). |
 | `tools_dir` | text | *(empty)* | Optional custom folder holding external encoders (or `libjxl/`, `libavif/` and `jpegli/` subfolders). Empty uses the plugin's own folder. |
+| `cjxl_extra_args` | text | *(empty)* | Extra command-line arguments for reference libjxl `cjxl` (normal and lossless JPEG → JXL encoding). |
+| `jixel_extra_args` | text | *(empty)* | Extra command-line arguments for `jixel-cli` (normal and lossless JPEG → JXL encoding). |
+| `avifenc_extra_args` | text | *(empty)* | Extra command-line arguments for `avifenc`. |
+| `cjpegli_extra_args` | text | *(empty)* | Extra command-line arguments for `cjpegli`. |
 
 ## External Tool Discovery (JPEG XL, AVIF & jpegli)
 
@@ -141,6 +146,18 @@ The plugin searches for encoder binaries in this order:
 Within each location, it checks both the root folder and `libjxl/`, `libavif/` and `jpegli/` subfolders for `cjxl`, `jixel-cli`, `jixel`, `djxl`, `jxlinfo`, `avifenc`, `avifdec`, and `cjpegli` (and `.exe` equivalents on Windows). Nothing else is scanned and nothing is downloaded. Tools added later are picked up when you save settings or within 30 seconds while the toolchain is incomplete. A missing `cjpegli` does **not** keep the toolchain incomplete under `auto` or `go` (Go encoding works without it); it does while `jpeg_encoder = "jpegli"` is forced.
 
 If JXL or AVIF tools are missing, PNG/JPEG/WebP still work normally, and JPEG works with whichever encoder is selected — the footer status shows which toolchain is unavailable and warns when an explicitly forced `jpegli` encoder is missing. The Convert popup's **Encoders** line reports the active JPEG backend (`JPEG (jpegli) ready`, `JPEG (Go)`, or `JPEG (jpegli) missing`).
+
+### Per-encoder extra arguments
+
+Each external encoder has its own setting, applied only to that encoder: `cjxl_extra_args` for reference libjxl `cjxl`, `jixel_extra_args` for `jixel-cli`, `avifenc_extra_args` for `avifenc`, and `cjpegli_extra_args` for `cjpegli`. The two JPEG XL settings cover both normal and lossless JPEG → JXL encoding. Arguments are not passed to decoders or to the built-in Go, PNG, and WebP encoders.
+
+Arguments are parsed directly into an argument list — no shell is involved. Single quotes preserve text literally; double quotes allow `\"` and `\\` escapes; unquoted backslashes are kept unless they escape whitespace, a quote, or another backslash. All four settings use the same syntax; examples:
+
+- `cjxl` / `jixel-cli`: `--effort 9 --progressive`
+- `avifenc`: `--speed 10`
+- `cjpegli`: `--chroma_subsampling 4:4:4 --progressive_level 2`
+
+Extra arguments are passed after the plugin's own encoder flags (and before the input/output paths for `avifenc`), so tool-specific overrides such as `--chroma_subsampling` take effect. An unterminated quote makes the conversion fail with `invalid <setting> setting`, naming the specific encoder setting. Overriding flags that the lossless JPEG → JXL path depends on (such as `-j 1`) can disable lossless transcoding, and options that conflict with the selected encoder will be reported in the encoder error.
 
 > **How encoders are identified:** Every candidate is probed with its help/version flag (`-V`, except `jxlinfo` and `cjpegli`, which use `-h`). Reference `libjxl` prints `cjxl v…` / `the JPEG XL Project`, while `jixel-cli` prints `jixel-cli …` (even if renamed to `cjxl.exe`). If both exist in the same folder, both are recorded and the `jxl_encoder` setting chooses which one encodes. `djxl` must always be reference `libjxl`. For `cjpegli`, the plugin runs `-h` and accepts the help only when it mentions both `compressed JPEG output file` and `--chroma_subsampling` (case-insensitive) and does not mention `JPEG XL` — this excludes the unrelated `cjpegli` shipped by libjxl 0.12.0, which encodes JPEG XL, not JPEG.
 

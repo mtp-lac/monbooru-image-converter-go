@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,41 @@ func TestJPEGLIArgs(t *testing.T) {
 	}
 	if got := jpegliArgs("in.png", "out.jpg", 120); got[3] != "100" {
 		t.Fatalf("clamped quality arg = %q, want 100", got[3])
+	}
+}
+
+func TestJPEGLIArgsWithExtraArguments(t *testing.T) {
+	got := jpegliArgs("in.png", "out.jpg", 82, "--progressive_level", "2", "--chroma_subsampling", "4:4:4")
+	want := []string{"in.png", "out.jpg", "-q", "82", "--yuv", "--quiet", "--progressive_level", "2", "--chroma_subsampling", "4:4:4"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("jpegliArgs = %#v, want %#v", got, want)
+	}
+}
+
+func TestEncodeJPEGliRejectsMalformedExtraArguments(t *testing.T) {
+	c := &Converter{
+		Tools:      Toolchain{JPEGLI: filepath.Join(t.TempDir(), "missing-cjpegli")},
+		TempDir:    t.TempDir(),
+		JPEGLIArgs: `--progressive_level "2`,
+	}
+	_, err := c.encodeJPEGli(context.Background(), jpegliTestImage(), 80)
+	if err == nil || !strings.Contains(err.Error(), "invalid cjpegli_extra_args setting") {
+		t.Fatalf("encodeJPEGli error = %v, want invalid cjpegli_extra_args setting", err)
+	}
+}
+
+func TestEncodeJPEGAutoRejectsMalformedExtraArguments(t *testing.T) {
+	c := &Converter{
+		Tools:      Toolchain{JPEGLI: filepath.Join(t.TempDir(), "missing-cjpegli")},
+		TempDir:    t.TempDir(),
+		JPEGLIArgs: `--progressive_level "2`,
+	}
+	_, warnings, err := c.encodeJPEG(context.Background(), jpegliTestImage(), 80, nil)
+	if err == nil || !strings.Contains(err.Error(), "invalid cjpegli_extra_args setting") {
+		t.Fatalf("encodeJPEG error = %v, want invalid cjpegli_extra_args setting", err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("malformed cjpegli_extra_args unexpectedly fell back: %v", warnings)
 	}
 }
 

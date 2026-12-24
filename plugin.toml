@@ -1,5 +1,5 @@
 contract        = 2
-version         = "1.4.0"
+version         = "1.6.0"
 description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata, with lossless JPEG ↔ JXL transcoding and optional jpegli JPEG encoding."
 command         = "./image-converter-go"
 command_windows = "./image-converter-go.exe"
@@ -158,4 +158,28 @@ max     = 100000
 type    = "text"
 label   = "Encoder tools folder"
 hint    = "Optional folder with cjxl/jixel-cli, djxl, jxlinfo, avifenc/dec, cjpegli, or libjxl/, libavif/, jpegli/ subfolders. Empty uses the plugin folder and bin/, then PATH."
+default = ""
+
+[settings.cjxl_extra_args]
+type    = "text"
+label   = "cjxl extra arguments"
+hint    = "Optional arguments appended to reference libjxl cjxl calls (normal and lossless JPEG → JXL), e.g. --effort 9. Supports quotes."
+default = ""
+
+[settings.jixel_extra_args]
+type    = "text"
+label   = "jixel-cli extra arguments"
+hint    = "Optional arguments appended to jixel-cli calls (normal and lossless JPEG → JXL), e.g. --effort 9. Supports quotes."
+default = ""
+
+[settings.avifenc_extra_args]
+type    = "text"
+label   = "avifenc extra arguments"
+hint    = "Optional arguments appended to avifenc calls, e.g. --speed 10. Supports quotes."
+default = ""
+
+[settings.cjpegli_extra_args]
+type    = "text"
+label   = "cjpegli extra arguments"
+hint    = "Optional arguments appended to cjpegli calls, e.g. --chroma_subsampling 4:4:4. Supports quotes."
 default = ""

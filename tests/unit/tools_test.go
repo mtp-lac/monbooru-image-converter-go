@@ -786,6 +786,31 @@ func TestEncoderArgs(t *testing.T) {
 			avifArgs("in.png", "out.avif", 100, "", "", ""),
 			[]string{"--lossless", "-y", "444", "in.png", "out.avif"},
 		},
+		{
+			"reference cjxl with extra arguments",
+			jxlArgs(JXLEncoderLibJXL, "in.png", "out.jxl", 90, "", "", "", "--effort", "9", "--progressive"),
+			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--container=1", "--compress_boxes=0", "--quiet", "--effort", "9", "--progressive"},
+		},
+		{
+			"jixel-cli with extra arguments",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--effort", "9"),
+			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet", "--effort", "9"},
+		},
+		{
+			"reference cjxl lossless JPEG with extra arguments",
+			jxlLosslessJPEGArgs(JXLEncoderLibJXL, "in.jpg", "out.jxl", "--effort", "9"),
+			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet", "--effort", "9"},
+		},
+		{
+			"jixel-cli lossless JPEG with extra arguments",
+			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl", "--effort", "9"),
+			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--quiet", "--effort", "9"},
+		},
+		{
+			"avifenc with extra arguments before paths",
+			avifArgs("in.png", "out.avif", 90, "", "", "", "--speed", "10"),
+			[]string{"-q", "90", "-y", "444", "--speed", "10", "in.png", "out.avif"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -793,6 +818,66 @@ func TestEncoderArgs(t *testing.T) {
 				t.Fatalf("args = %q, want %q", tc.got, tc.want)
 			}
 		})
+	}
+}
+
+// TestExternalExtraArgsAreForwarded proves each encoder's configured extra
+// arguments reach that encoder by comparing a normal encode with one given an
+// unknown flag. It needs MONBOORU_CONVERTER_TOOLS to point at the prepared
+// tools folder.
+func TestExternalExtraArgsAreForwarded(t *testing.T) {
+	tools := localTools(t)
+	ctx := context.Background()
+	img := metaTestImage()
+	badArgs := "--monbooru-not-a-real-flag"
+
+	check := func(name string, setBadArgs func(*Converter), encode func(*Converter) error) {
+		t.Run(name, func(t *testing.T) {
+			ok := &Converter{Tools: tools, TempDir: t.TempDir()}
+			if err := encode(ok); err != nil {
+				t.Fatalf("encode without extra args: %v", err)
+			}
+			bad := &Converter{Tools: tools, TempDir: t.TempDir()}
+			setBadArgs(bad)
+			if err := encode(bad); err == nil {
+				t.Fatalf("encode with unknown extra argument %q succeeded", badArgs)
+			}
+		})
+	}
+
+	if tools.CJXL != "" {
+		check("cjxl",
+			func(c *Converter) { c.CJXLArgs = badArgs },
+			func(c *Converter) error {
+				c.JXLEncoder = JXLEncoderLibJXL
+				_, err := c.encodeExternal(ctx, FormatJXL, img, 90, &Metadata{})
+				return err
+			})
+	}
+	if tools.Jixel != "" {
+		check("jixel-cli",
+			func(c *Converter) { c.JixelArgs = badArgs },
+			func(c *Converter) error {
+				c.JXLEncoder = JXLEncoderJixel
+				_, err := c.encodeExternal(ctx, FormatJXL, img, 90, &Metadata{})
+				return err
+			})
+	}
+	if tools.AVIFEnc != "" {
+		check("avifenc",
+			func(c *Converter) { c.AVIFEncArgs = badArgs },
+			func(c *Converter) error {
+				_, err := c.encodeExternal(ctx, FormatAVIF, img, 90, &Metadata{})
+				return err
+			})
+	}
+	if tools.JPEGLI != "" {
+		check("cjpegli",
+			func(c *Converter) { c.JPEGLIArgs = badArgs },
+			func(c *Converter) error {
+				_, err := c.encodeJPEGli(ctx, img, 90)
+				return err
+			})
 	}
 }
 

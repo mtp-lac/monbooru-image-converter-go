@@ -106,6 +106,10 @@ type Config struct {
 	JXLEncoder      JXLEncoder
 	JpegEncoder     JpegEncoder
 	MaxMegapixels   int // 0 means no limit
+	CJXLArgs        string
+	JixelArgs       string
+	AVIFEncArgs     string
+	JPEGLIArgs      string
 }
 
 // CICP is the colour information from an AVIF nclx box.

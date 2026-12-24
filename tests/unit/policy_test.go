@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -44,6 +45,18 @@ func TestConfigFromSettingsDefaults(t *testing.T) {
 	if cfg.ToolsDir != "" {
 		t.Errorf("ToolsDir = %q, want empty", cfg.ToolsDir)
 	}
+	if cfg.CJXLArgs != "" {
+		t.Errorf("CJXLArgs = %q, want empty", cfg.CJXLArgs)
+	}
+	if cfg.JixelArgs != "" {
+		t.Errorf("JixelArgs = %q, want empty", cfg.JixelArgs)
+	}
+	if cfg.AVIFEncArgs != "" {
+		t.Errorf("AVIFEncArgs = %q, want empty", cfg.AVIFEncArgs)
+	}
+	if cfg.JPEGLIArgs != "" {
+		t.Errorf("JPEGLIArgs = %q, want empty", cfg.JPEGLIArgs)
+	}
 	if cfg.JXLEncoder != JXLEncoderAuto {
 		t.Errorf("JXLEncoder = %q, want auto", cfg.JXLEncoder)
 	}
@@ -57,15 +70,19 @@ func TestConfigFromSettingsDefaults(t *testing.T) {
 
 func TestConfigFromSettingsValid(t *testing.T) {
 	cfg := ConfigFromSettings(monplug.Settings{
-		"format":            "jpeg",
-		"quality":           float64(80),
-		"skip_same":         false,
-		"lossless_jpeg":     false,
-		"allow_recipe_loss": true,
-		"tools_dir":         "  C:/tools  ",
-		"jxl_encoder":       "jixel",
-		"jpeg_encoder":      "jpegli",
-		"max_megapixels":    float64(250),
+		"format":             "jpeg",
+		"quality":            float64(80),
+		"skip_same":          false,
+		"lossless_jpeg":      false,
+		"allow_recipe_loss":  true,
+		"tools_dir":          "  C:/tools  ",
+		"cjxl_extra_args":    "  --effort 9  ",
+		"jixel_extra_args":   "  --effort 7  ",
+		"avifenc_extra_args": "  --speed 10  ",
+		"cjpegli_extra_args": "  --chroma_subsampling 4:4:4  ",
+		"jxl_encoder":        "jixel",
+		"jpeg_encoder":       "jpegli",
+		"max_megapixels":     float64(250),
 	})
 	if cfg.DefaultFormat != FormatJPEG {
 		t.Errorf("DefaultFormat = %q, want %q", cfg.DefaultFormat, FormatJPEG)
@@ -85,6 +102,18 @@ func TestConfigFromSettingsValid(t *testing.T) {
 	if cfg.ToolsDir != "C:/tools" {
 		t.Errorf("ToolsDir = %q, want trimmed value", cfg.ToolsDir)
 	}
+	if cfg.CJXLArgs != "--effort 9" {
+		t.Errorf("CJXLArgs = %q, want trimmed value", cfg.CJXLArgs)
+	}
+	if cfg.JixelArgs != "--effort 7" {
+		t.Errorf("JixelArgs = %q, want trimmed value", cfg.JixelArgs)
+	}
+	if cfg.AVIFEncArgs != "--speed 10" {
+		t.Errorf("AVIFEncArgs = %q, want trimmed value", cfg.AVIFEncArgs)
+	}
+	if cfg.JPEGLIArgs != "--chroma_subsampling 4:4:4" {
+		t.Errorf("JPEGLIArgs = %q, want trimmed value", cfg.JPEGLIArgs)
+	}
 	if cfg.JXLEncoder != JXLEncoderJixel {
 		t.Errorf("JXLEncoder = %q, want jixel", cfg.JXLEncoder)
 	}
@@ -93,6 +122,42 @@ func TestConfigFromSettingsValid(t *testing.T) {
 	}
 	if cfg.MaxMegapixels != 250 {
 		t.Errorf("MaxMegapixels = %d, want 250", cfg.MaxMegapixels)
+	}
+}
+
+func TestParseExtraArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"empty", "", nil},
+		{"whitespace only", " \t\n ", nil},
+		{"simple flags", "--effort 9 --speed 10", []string{"--effort", "9", "--speed", "10"}},
+		{"single quoted value", "--label 'hello world' -x foo=bar", []string{"--label", "hello world", "-x", "foo=bar"}},
+		{"double quoted value", `--label "hello world" --option="a=b c"`, []string{"--label", "hello world", "--option=a=b c"}},
+		{"quoted empty values", `--empty "" ''`, []string{"--empty", "", ""}},
+		{"escaped double quote", `--label "say \"hi\""`, []string{"--label", `say "hi"`}},
+		{"escaped whitespace", `--label hello\ world`, []string{"--label", "hello world"}},
+		{"windows paths stay intact", `--path C:\tools\libjxl --other "C:\Program Files\libjxl"`, []string{"--path", `C:\tools\libjxl`, "--other", `C:\Program Files\libjxl`}},
+		{"escaped backslash", `--path a\\b`, []string{"--path", `a\b`}},
+		{"adjacent quoted and unquoted text", `--label pre"mid dle"post`, []string{"--label", "premid dlepost"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseExtraArgs(tc.in)
+			if err != nil {
+				t.Fatalf("ParseExtraArgs(%q): %v", tc.in, err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ParseExtraArgs(%q) = %#v, want %#v", tc.in, got, tc.want)
+			}
+		})
+	}
+	for _, raw := range []string{`--label "oops`, `--label 'oops`} {
+		if _, err := ParseExtraArgs(raw); err == nil {
+			t.Errorf("ParseExtraArgs(%q) succeeded, want an unterminated quote error", raw)
+		}
 	}
 }
 
@@ -786,5 +851,20 @@ func TestPluginConverterPassesJPEGEncoder(t *testing.T) {
 		if got := p.converter().JPEGEncoder; got != enc {
 			t.Errorf("converter().JPEGEncoder = %q, want %q", got, enc)
 		}
+	}
+}
+
+func TestPluginConverterPassesEncoderArgs(t *testing.T) {
+	p := &plugin{Plugin: &monplug.Plugin{}}
+	p.state.Store(&runtimeState{cfg: Config{
+		CJXLArgs:    "--effort 9",
+		JixelArgs:   "--effort 7",
+		AVIFEncArgs: "--speed 10",
+		JPEGLIArgs:  "--chroma_subsampling 4:4:4",
+	}})
+	c := p.converter()
+	if c.CJXLArgs != "--effort 9" || c.JixelArgs != "--effort 7" ||
+		c.AVIFEncArgs != "--speed 10" || c.JPEGLIArgs != "--chroma_subsampling 4:4:4" {
+		t.Errorf("converter encoder args = %+v, want all configured values", c)
 	}
 }

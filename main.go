@@ -114,6 +114,10 @@ func (p *plugin) converter() *Converter {
 		JXLEncoder:          cfg.JXLEncoder,
 		JPEGEncoder:         cfg.JpegEncoder,
 		MaxMegapixels:       cfg.MaxMegapixels,
+		CJXLArgs:            cfg.CJXLArgs,
+		JixelArgs:           cfg.JixelArgs,
+		AVIFEncArgs:         cfg.AVIFEncArgs,
+		JPEGLIArgs:          cfg.JPEGLIArgs,
 		TempDir:             p.DataDir,
 		DisableLosslessJPEG: !cfg.LosslessJPEG,
 	}

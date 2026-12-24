@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode"
 
 	monplug "github.com/monbooru/registry/sdk/go"
 )
@@ -33,6 +34,10 @@ func defaultConfig() Config {
 func ConfigFromSettings(s monplug.Settings) Config {
 	cfg := defaultConfig()
 	cfg.ToolsDir = strings.TrimSpace(s.Text("tools_dir"))
+	cfg.CJXLArgs = strings.TrimSpace(s.Text("cjxl_extra_args"))
+	cfg.JixelArgs = strings.TrimSpace(s.Text("jixel_extra_args"))
+	cfg.AVIFEncArgs = strings.TrimSpace(s.Text("avifenc_extra_args"))
+	cfg.JPEGLIArgs = strings.TrimSpace(s.Text("cjpegli_extra_args"))
 	cfg.JXLEncoder = ParseJXLEncoder(s.Text("jxl_encoder"))
 	cfg.JpegEncoder = ParseJpegEncoder(s.Text("jpeg_encoder"))
 	if f, ok := ParseFormat(s.Text("format")); ok {
@@ -55,6 +60,86 @@ func ConfigFromSettings(s monplug.Settings) Config {
 	}
 	cfg.AllowRecipeLoss = s.Bool("allow_recipe_loss")
 	return cfg
+}
+
+// ParseExtraArgs splits an extra-arguments setting into command-line arguments.
+// Whitespace separates arguments. Single quotes preserve text literally, and
+// double quotes preserve text while allowing \" and \\ escapes. A backslash
+// outside quotes is kept unless it escapes whitespace, a quote, or another
+// backslash, so Windows paths do not need doubling.
+func ParseExtraArgs(raw string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	quote := rune(0)
+	flush := func() {
+		if inToken {
+			args = append(args, cur.String())
+			cur.Reset()
+			inToken = false
+		}
+	}
+
+	runes := []rune(raw)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if quote == '\'' {
+			if r == '\'' {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+				inToken = true
+			}
+			continue
+		}
+		if quote == '"' {
+			switch r {
+			case '"':
+				quote = 0
+			case '\\':
+				if i+1 < len(runes) && (runes[i+1] == '"' || runes[i+1] == '\\') {
+					cur.WriteRune(runes[i+1])
+					i++
+					inToken = true
+				} else {
+					cur.WriteRune(r)
+					inToken = true
+				}
+			default:
+				cur.WriteRune(r)
+				inToken = true
+			}
+			continue
+		}
+
+		switch {
+		case r == '\'' || r == '"':
+			quote = r
+			inToken = true
+		case unicode.IsSpace(r):
+			flush()
+		case r == '\\':
+			if i+1 < len(runes) {
+				next := runes[i+1]
+				if unicode.IsSpace(next) || next == '\'' || next == '"' || next == '\\' {
+					cur.WriteRune(next)
+					i++
+					inToken = true
+					continue
+				}
+			}
+			cur.WriteRune(r)
+			inToken = true
+		default:
+			cur.WriteRune(r)
+			inToken = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated %c quote", quote)
+	}
+	flush()
+	return args, nil
 }
 
 // settingInt reads a whole-number setting; ok is false when the value is
