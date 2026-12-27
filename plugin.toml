@@ -1,5 +1,5 @@
 contract        = 2
-version         = "1.6.2"
+version         = "1.6.3"
 description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata, with lossless JPEG ↔ JXL transcoding and optional jpegli JPEG encoding."
 command         = "./image-converter-go"
 command_windows = "./image-converter-go.exe"
@@ -89,6 +89,46 @@ path  = "/convert/jxl"
 [[slot]]
 id    = "batch-avif"
 slot  = "batch-bar"
+label = "→ AVIF"
+mode  = "relay"
+media = "image"
+path  = "/convert/avif"
+
+[[slot]]
+id    = "viewer-webp"
+slot  = "viewer-actions"
+label = "→ WebP"
+mode  = "relay"
+media = "image"
+path  = "/convert/webp"
+
+[[slot]]
+id    = "viewer-jpeg"
+slot  = "viewer-actions"
+label = "→ JPEG"
+mode  = "relay"
+media = "image"
+path  = "/convert/jpeg"
+
+[[slot]]
+id    = "viewer-png"
+slot  = "viewer-actions"
+label = "→ PNG"
+mode  = "relay"
+media = "image"
+path  = "/convert/png"
+
+[[slot]]
+id    = "viewer-jxl"
+slot  = "viewer-actions"
+label = "→ JPEG XL"
+mode  = "relay"
+media = "image"
+path  = "/convert/jxl"
+
+[[slot]]
+id    = "viewer-avif"
+slot  = "viewer-actions"
 label = "→ AVIF"
 mode  = "relay"
 media = "image"

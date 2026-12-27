@@ -12,7 +12,7 @@ This plugin replaces files in place using Monbooru's plugin contract 2, so every
 - **Lossless JPEG ↔ JXL by default:** With `lossless_jpeg` enabled and no resize requested, JPEG → JPEG XL losslessly transcodes the original JPEG (quality is ignored), and JPEG XL → JPEG restores the exact original bytes when the JXL carries JPEG reconstruction data (`jbrd`). Unsupported JPEGs (e.g. CMYK) and failed reconstructions fall back to pixel re-encoding with a warning.
 - **Optional jpegli JPEG encoder:** Pixel-encoded JPEG output can use `cjpegli` from jpegli-redux when installed, or the built-in Go encoder. The `jpeg_encoder` setting chooses `auto` (prefer `cjpegli`, fall back to Go), `jpegli` (require `cjpegli`), or `go` (built-in only).
 - **Per-encoder extra arguments:** Separate `cjxl_extra_args`, `jixel_extra_args`, `avifenc_extra_args`, and `cjpegli_extra_args` settings append custom command-line flags to each external encoder independently.
-- **Native UI:** A **Convert** button on the image page opens a popup with format, quality, resize with aspect-ratio lock, and recipe-loss override. One-click `→ Format` buttons sit beside it and in the selection bar, and a footer status shows whether external encoders are ready.
+- **Native UI:** A **Convert** button on the image page opens a popup with format, quality, resize with aspect-ratio lock, and recipe-loss override. One-click `→ Format` buttons sit beside it, in the gallery viewer bar, and in the selection bar, and a footer status shows whether external encoders are ready.
 - **Smart background jobs:** Small single-image conversions finish immediately; batches, large images, and JXL/AVIF jobs run as background Monbooru tasks with progress, cancellation, and a completion summary.
 - **Safety guard for prompts:** Warns and blocks conversions that would hide stored A1111/ComfyUI prompts from Monbooru unless you explicitly allow it.
 
@@ -75,7 +75,7 @@ Resizing uses Catmull-Rom filtering. Transparency is preserved for PNG, WebP, JP
 
 ### Quick and batch buttons
 
-One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` buttons appear on the image page and in the multi-select bar. They use your configured default `quality`, `skip_same`, `allow_recipe_loss`, `jxl_encoder`, `jpeg_encoder`, `lossless_jpeg`, and per-encoder extra-arguments settings.
+One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` buttons appear on the image page, in the gallery viewer's bar, and in the multi-select bar. In the viewer they convert the image on screen. They use your configured default `quality`, `skip_same`, `allow_recipe_loss`, `jxl_encoder`, `jpeg_encoder`, `lossless_jpeg`, and per-encoder extra-arguments settings.
 
 ### Quality behavior
 
