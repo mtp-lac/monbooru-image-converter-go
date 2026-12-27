@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	monplug "github.com/monbooru/registry/sdk/go"
 )
@@ -580,12 +581,21 @@ func (c *Converter) reconstructJPEGFromJXL(ctx context.Context, data []byte) ([]
 // passed. Reference cjxl writes a container with uncompressed boxes; jixel-cli
 // writes a container on its own.
 func jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string, extraArgs ...string) []string {
-	var args []string
 	if kind == JXLEncoderJixel {
-		args = []string{inPath, outPath, "-e", "7", "-j", "1", "--quiet"}
-	} else {
-		args = []string{inPath, outPath, "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"}
+		set := jixelOptionSet(extraArgs)
+		args := []string{inPath, outPath}
+		if !set["effort"] {
+			args = append(args, "-e", "7")
+		}
+		if !set["lossless_jpeg"] {
+			args = append(args, "-j", "1")
+		}
+		if !set["quiet"] {
+			args = append(args, "--quiet")
+		}
+		return append(args, extraArgs...)
 	}
+	args := []string{inPath, outPath, "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"}
 	return append(args, extraArgs...)
 }
 
@@ -597,20 +607,30 @@ func jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string, extraArgs ...s
 // (--exif/--xmp/--icc-profile), which make it write one. An empty payload path
 // adds no argument.
 func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmpPath, iccPath string, extraArgs ...string) []string {
-	args := []string{inPath, outPath, "-q", strconv.Itoa(quality), "-e", "7"}
 	if kind == JXLEncoderJixel {
-		args = append(args, "--quiet")
-		if exifPath != "" {
+		set := jixelOptionSet(extraArgs)
+		args := []string{inPath, outPath}
+		if !set["quality"] {
+			args = append(args, "-q", strconv.Itoa(quality))
+		}
+		if !set["effort"] {
+			args = append(args, "-e", "7")
+		}
+		if !set["quiet"] {
+			args = append(args, "--quiet")
+		}
+		if exifPath != "" && !set["exif"] {
 			args = append(args, "--exif", exifPath)
 		}
-		if xmpPath != "" {
+		if xmpPath != "" && !set["xmp"] {
 			args = append(args, "--xmp", xmpPath)
 		}
-		if iccPath != "" {
+		if iccPath != "" && !set["icc-profile"] {
 			args = append(args, "--icc-profile", iccPath)
 		}
 		return append(args, extraArgs...)
 	}
+	args := []string{inPath, outPath, "-q", strconv.Itoa(quality), "-e", "7"}
 	args = append(args, "--container=1", "--compress_boxes=0", "--quiet")
 	if exifPath != "" {
 		args = append(args, "-x", "exif="+exifPath)
@@ -622,6 +642,51 @@ func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmp
 		args = append(args, "-x", "icc_pathname="+iccPath)
 	}
 	return append(args, extraArgs...)
+}
+
+// jixelOptionSet returns the canonical names of options present in extraArgs.
+// jixel-cli rejects repeating a single-use option, so its command builders omit
+// their own default whenever the user supplies that option. Long options are
+// returned without a --name=value suffix; value-taking short options are mapped
+// to their long names, including attached values (-e9) and clusters ending in
+// such an option (-pe9). Parsing stops at "--".
+func jixelOptionSet(args []string) map[string]bool {
+	present := map[string]bool{}
+	shortValue := map[byte]string{
+		'e': "effort",
+		'q': "quality",
+		'j': "lossless_jpeg",
+		'd': "distance",
+	}
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			name := strings.TrimPrefix(arg, "--")
+			if i := strings.IndexByte(name, '='); i >= 0 {
+				name = name[:i]
+			}
+			if name != "" {
+				present[name] = true
+			}
+			continue
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			continue
+		}
+		for i := 1; i < len(arg); i++ {
+			if name, ok := shortValue[arg[i]]; ok {
+				present[name] = true
+				break
+			}
+			// -p and -v are the only value-less short options in jixel-cli.
+			if arg[i] != 'p' && arg[i] != 'v' {
+				break
+			}
+		}
+	}
+	return present
 }
 
 // avifArgs is the avifenc command line for an image in inPath: lossless at a

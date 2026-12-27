@@ -794,7 +794,37 @@ func TestEncoderArgs(t *testing.T) {
 		{
 			"jixel-cli with extra arguments",
 			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--effort", "9"),
-			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet", "--effort", "9"},
+			[]string{"in.png", "out.jxl", "-q", "90", "--quiet", "--effort", "9"},
+		},
+		{
+			"jixel-cli extra short effort overrides default",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "-e", "8"),
+			[]string{"in.png", "out.jxl", "-q", "90", "--quiet", "-e", "8"},
+		},
+		{
+			"jixel-cli extra equals effort overrides default",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--effort=8"),
+			[]string{"in.png", "out.jxl", "-q", "90", "--quiet", "--effort=8"},
+		},
+		{
+			"jixel-cli extra attached effort overrides default",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "-e8"),
+			[]string{"in.png", "out.jxl", "-q", "90", "--quiet", "-e8"},
+		},
+		{
+			"jixel-cli extra quality overrides default",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--quality", "80"),
+			[]string{"in.png", "out.jxl", "-e", "7", "--quiet", "--quality", "80"},
+		},
+		{
+			"jixel-cli extra quiet overrides default",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--quiet"),
+			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet"},
+		},
+		{
+			"jixel-cli extra exif overrides embedded exif",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "exif.bin", "", "", "--exif", "custom.bin"),
+			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet", "--exif", "custom.bin"},
 		},
 		{
 			"reference cjxl lossless JPEG with extra arguments",
@@ -804,7 +834,17 @@ func TestEncoderArgs(t *testing.T) {
 		{
 			"jixel-cli lossless JPEG with extra arguments",
 			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl", "--effort", "9"),
-			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--quiet", "--effort", "9"},
+			[]string{"in.jpg", "out.jxl", "-j", "1", "--quiet", "--effort", "9"},
+		},
+		{
+			"jixel-cli lossless JPEG extra lossless_jpeg overrides default",
+			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl", "-j", "0"),
+			[]string{"in.jpg", "out.jxl", "-e", "7", "--quiet", "-j", "0"},
+		},
+		{
+			"jixel-cli lossless JPEG extra quiet overrides default",
+			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl", "--quiet"),
+			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--quiet"},
 		},
 		{
 			"avifenc with extra arguments before paths",
@@ -879,6 +919,58 @@ func TestExternalExtraArgsAreForwarded(t *testing.T) {
 				return err
 			})
 	}
+}
+
+// TestExternalJixelExtraEffortReplacesDefault drives the real jixel-cli through
+// both encoder argument builders with the extra-argument form suggested by the
+// plugin hint. jixel-cli rejects a second -e/--effort, so the plugin's default
+// effort must be omitted when the user supplies one. It needs
+// MONBOORU_CONVERTER_TOOLS to point at a prepared tools folder.
+func TestExternalJixelExtraEffortReplacesDefault(t *testing.T) {
+	tools := localTools(t)
+	if tools.Jixel == "" {
+		t.Skip("the folder of MONBOORU_CONVERTER_TOOLS has no jixel-cli")
+	}
+	ctx := context.Background()
+	img := metaTestImage()
+
+	for _, extra := range []string{"--effort 9", "-e 9", "--effort=9"} {
+		t.Run("normal "+extra, func(t *testing.T) {
+			c := &Converter{
+				Tools:      tools,
+				TempDir:    t.TempDir(),
+				JXLEncoder: JXLEncoderJixel,
+				JixelArgs:  extra,
+			}
+			out, err := c.encodeExternal(ctx, FormatJXL, img, 90, &Metadata{})
+			if err != nil {
+				t.Fatalf("encodeExternal with jixel_extra_args %q: %v", extra, err)
+			}
+			if got, ok := DetectFormat(out); !ok || got != FormatJXL {
+				t.Fatalf("DetectFormat = %q, %v, want jxl", got, ok)
+			}
+		})
+	}
+
+	t.Run("lossless JPEG", func(t *testing.T) {
+		rawJPEG, err := EncodePixels(FormatJPEG, img, 85)
+		if err != nil {
+			t.Fatalf("EncodePixels JPEG: %v", err)
+		}
+		c := &Converter{
+			Tools:      tools,
+			TempDir:    t.TempDir(),
+			JXLEncoder: JXLEncoderJixel,
+			JixelArgs:  "--effort 9",
+		}
+		jxl, err := c.transcodeJPEGToJXL(ctx, rawJPEG)
+		if err != nil {
+			t.Fatalf("transcodeJPEGToJXL with jixel_extra_args: %v", err)
+		}
+		if !jxlHasJPEGReconstruction(jxl) {
+			t.Fatal("transcoded JXL has no JPEG reconstruction data")
+		}
+	})
 }
 
 // TestExternalLosslessJPEGTranscode exercises the lossless JPEG <-> JXL

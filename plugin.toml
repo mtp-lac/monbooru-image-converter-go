@@ -209,7 +209,7 @@ default = ""
 [settings.jixel_extra_args]
 type    = "text"
 label   = "jixel-cli extra arguments"
-hint    = "Optional arguments appended to jixel-cli calls (normal and lossless JPEG → JXL), e.g. --effort 9. Supports quotes."
+hint    = "Optional arguments for jixel-cli calls (normal and lossless JPEG → JXL), e.g. --effort 9. A matching single-use option replaces the plugin default. Supports quotes."
 default = ""
 
 [settings.avifenc_extra_args]
