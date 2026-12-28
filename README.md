@@ -11,7 +11,7 @@ This plugin replaces files in place using Monbooru's plugin contract 2, so every
 - **Metadata preservation (best effort):** Keeps EXIF, ICC color profiles, XMP packets, AI generation prompts (A1111 & ComfyUI), extra PNG text chunks (PNG targets), and IPTC/Photoshop data (JPEG targets).
 - **Lossless JPEG ↔ JXL by default:** With `lossless_jpeg` enabled and no resize requested, JPEG → JPEG XL losslessly transcodes the original JPEG (quality is ignored), and JPEG XL → JPEG restores the exact original bytes when the JXL carries JPEG reconstruction data (`jbrd`). Unsupported JPEGs (e.g. CMYK) and failed reconstructions fall back to pixel re-encoding with a warning.
 - **Optional jpegli JPEG encoder:** Pixel-encoded JPEG output can use `cjpegli` from jpegli-redux when installed, or the built-in Go encoder. The `jpeg_encoder` setting chooses `auto` (prefer `cjpegli`, fall back to Go), `jpegli` (require `cjpegli`), or `go` (built-in only).
-- **Native UI:** A **Convert** button on the image page opens a popup with format, quality, resize with aspect-ratio lock, and recipe-loss override. One-click `→ Format` buttons sit beside it, in the gallery viewer bar, and in the selection bar, and a footer status shows whether external encoders are ready.
+- **Native UI:** **Convert** opens a popup on the image page. In the selection bar it gives you a link to the same controls for one or more images. One-click `→ Format` buttons sit beside it, in the gallery viewer bar, and in the selection bar, and a footer status shows whether external encoders are ready.
 - **Smart background jobs:** Small single-image conversions finish immediately; batches, large images, and JXL/AVIF jobs run as background Monbooru tasks with progress, cancellation, and a completion summary.
 - **Safety guard for prompts:** Warns and blocks conversions that would hide stored A1111/ComfyUI prompts from Monbooru unless you explicitly allow it.
 
@@ -57,10 +57,10 @@ You can validate the manifest at any time with:
 monbooru plugin check path/to/image-converter-go
 ```
 
-### Upgrading to 1.8.0
+### Upgrading to 1.8.1
 
 1. Stop Monbooru and replace the plugin executable, `plugin.toml` and README together. Keep trusted tools and their libraries in place. If you already have a file named `encoder-options.toml` beside the executable, review it before starting.
-2. **From 1.7.0**, keep your eight saved settings. With no administrator file and the five new controls at their defaults, encoder arguments stay the same, including effort 7 for both JPEG XL encoders.
+2. **From 1.7.0**, keep your eight saved settings. With no administrator file and the five new encoder controls at their defaults, encoder arguments stay the same, including effort 7 for both JPEG XL encoders.
 3. **From 1.6.2**, move any tools previously selected with `tools_dir` into the plugin folder, its `bin/` subfolder or the service's `PATH`. The plugin ignores that key and `cjxl_extra_args`, `jixel_extra_args`, `avifenc_extra_args` and `cjpegli_extra_args`. It never imports old switches into the new controls or the administrator file. Reapply supported tuning manually.
 4. Start Monbooru, check **Encoders** in the Convert popup and review **Settings → Plugins**. Save the supported settings to clear any remaining obsolete entries. The popup's **Arguments** row still lists stored image prompts.
 
@@ -78,6 +78,14 @@ Click **Convert** on the image page to open a popup showing the current format, 
 The popup fits itself to the form instead of leaving empty space below it. A note in the form explains prompt retention and that extra PNG text chunks are kept only in PNG, so that loss is visible before starting the conversion.
 
 Resizing uses Catmull-Rom filtering. Transparency is preserved for PNG, WebP, JPEG XL, and AVIF, and flattened onto white for JPEG.
+
+### Convert a selection
+
+Select one or more images, click **Convert** before the five format buttons, then follow the link in the gallery message. Monbooru opens the form in a new tab. The selection bar supports relay messages only, so the link takes one extra click. You can review the settings before any files change.
+
+- The form uses the images selected when you clicked **Convert**. Links expire after 15 minutes, after a successful submission, or when the plugin restarts. The plugin keeps up to 32 pending selections.
+- For multiple images, set one dimension with **Lock aspect ratio** checked to preserve each image’s proportions. Width takes priority if both dimensions are set. Each image gets its own prompt and size checks. The job runs in the background.
+- If the link points to a different address than the one you use to sign in, set **Monbooru URL for selection links** in **Settings → Plugins** to your browser’s Monbooru address, including the scheme and port. This is useful for remote access and reverse proxies.
 
 ### Quick and batch buttons
 
@@ -118,9 +126,9 @@ After a file is replaced, Monbooru re-reads generation metadata from the new for
 | **JPEG XL** | Lost | Lost | Prompts stay embedded in EXIF (along with XMP/ICC), so converting back with this plugin restores them, though Monbooru clears recipe rows meanwhile. Lossless JPEG → JXL keeps the original JPEG and its metadata, and lossless JXL → JPEG reconstruction restores the exact original JPEG. |
 | **AVIF** | Lost | Lost | Same as JPEG XL. |
 
-If an image's `source_type` includes `a1111` or `comfyui` and the target format drops it, conversion is skipped with a warning before any work begins unless you check **Allow recipe loss** (in the Convert popup) or enable `allow_recipe_loss` (for quick/batch buttons).
+If an image's `source_type` includes `a1111` or `comfyui` and the target format drops it, conversion is skipped with a warning before any work begins unless you check **Allow recipe loss** (in the Convert form) or enable `allow_recipe_loss` (for quick format buttons).
 
-JPEG → JPEG XL still requires **Allow recipe loss** (or `allow_recipe_loss` for quick/batch) when Monbooru has stored prompts, because Monbooru does not parse recipes from JXL directly. The original JPEG and its metadata (including SD prompts) are preserved inside the JXL and restored by lossless JXL → JPEG reconstruction.
+JPEG → JPEG XL still requires **Allow recipe loss** (or `allow_recipe_loss` for quick format buttons) when Monbooru has stored prompts, because Monbooru does not parse recipes from JXL directly. The original JPEG and its metadata (including SD prompts) are preserved inside the JXL and restored by lossless JXL → JPEG reconstruction.
 
 Because prompts are carried in EXIF across formats, round-trips like `PNG → JXL → PNG` and `WebP → AVIF → WebP` recover the prompt text.
 
@@ -129,9 +137,10 @@ Because prompts are carried in EXIF across formats, round-trips like `PNG → JX
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `format` | choice (`webp`, `jpeg`, `png`, `jxl`, `avif`) | `webp` | Default format preselected in the Convert popup. |
-| `quality` | int (`1–100`) | `90` | Quality for quick/batch buttons and default in the Convert popup. |
+| `monbooru_url` | text | empty | Browser address for selection links. Leave blank to use the address Monbooru supplies to the plugin. |
+| `quality` | int (`1–100`) | `90` | Quality for quick format buttons and default in the Convert popup. |
 | `skip_same` | bool | `true` | Skip images already in the target format when no resize is requested. |
-| `allow_recipe_loss` | bool | `false` | Allow quick/batch buttons to convert even if Monbooru will stop reading stored SD/ComfyUI prompts. |
+| `allow_recipe_loss` | bool | `false` | Allow quick format buttons to convert even if Monbooru will stop reading stored SD/ComfyUI prompts. |
 | `jxl_encoder` | choice (`auto`, `libjxl`, `jixel`) | `auto` | `auto` prefers reference `cjxl` and falls back to `jixel-cli`; `libjxl` or `jixel` forces one. Decoding always uses `djxl`. |
 | `cjxl_effort` | int (1–10) | `7` | Reference cjxl only. Higher effort can take longer for both pixel encoding and lossless JPEG transcoding. |
 | `jixel_effort` | int (1–10) | `7` | Jixel only. Higher effort can take longer in both modes. |

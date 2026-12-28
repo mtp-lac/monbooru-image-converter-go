@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	_ "embed"
 	"fmt"
 	"html/template"
@@ -27,6 +26,9 @@ type formatOption struct {
 // strings so a refused conversion can show exactly what was typed.
 type convertPageView struct {
 	ID              int64
+	Selection       bool
+	Count           int
+	Gallery         string
 	Back            string
 	Current         string
 	Prompts         string
@@ -84,50 +86,67 @@ func (p *plugin) convertPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad image id", http.StatusBadRequest)
 		return
 	}
-	back := safeBack(r, r.FormValue("back"))
-	c, cfg := p.converter()
-	view := newConvertPageView(id, back, cfg)
+	p.showConvertForm(w, r, gallery, []int64{id}, false)
+}
 
-	info, err := c.ImageInfo(r.Context(), gallery, id)
-	if err != nil {
-		view.Error = "Could not read this image: " + err.Error()
-		renderConvertPage(w, view)
-		return
+// showConvertForm returns true only after a conversion is accepted.
+func (p *plugin) showConvertForm(w http.ResponseWriter, r *http.Request, gallery string, ids []int64, selection bool) bool {
+	back := safeBack(r, r.URL.Query().Get("back"))
+	c, cfg := p.converter()
+	view := newConvertPageView(ids[0], back, cfg)
+	view.Selection, view.Count, view.Gallery = selection, len(ids), gallery
+	var info *ImageInfo
+	if len(ids) == 1 {
+		current, err := c.ImageInfo(r.Context(), gallery, ids[0])
+		if err != nil {
+			view.Error = "Could not read this image: " + err.Error()
+			renderConvertPage(w, view)
+			return false
+		}
+		info = &current
+		view.Current = formatLabelFromFileType(info.FileType) + " · " + dimsLabel(info.Width, info.Height) + " · " + humanBytes(info.FileSize)
+		view.Prompts = sourceTypeLabel(info.SourceType)
+		view.SrcWidth, view.SrcHeight = info.Width, info.Height
 	}
 	view.HasInfo = true
-	view.Current = formatLabelFromFileType(info.FileType) + " · " + dimsLabel(info.Width, info.Height) + " · " + humanBytes(info.FileSize)
-	view.Prompts = sourceTypeLabel(info.SourceType)
 	view.Encoders = toolsSummary(c.Tools, cfg.JXLEncoder, cfg.JpegEncoder)
-	view.SrcWidth, view.SrcHeight = info.Width, info.Height
 
 	if r.Method != http.MethodPost {
 		renderConvertPage(w, view)
-		return
+		return false
 	}
 	if err := r.ParseForm(); err != nil {
 		view.Error = "Bad form data: " + err.Error()
 		renderConvertPage(w, view)
-		return
+		return false
 	}
 	form, err := formFromPost(r)
 	if err != nil {
 		view.Error = err.Error()
 		renderConvertPage(w, view)
-		return
+		return false
 	}
 	applyFormToView(&view, form)
-	reply, err := p.convertImage(r.Context(), c, cfg, gallery, id, info, form)
+	req, err := ParseForm(form, cfg)
+	if err != nil {
+		view.Warning = err.Error()
+		renderConvertPage(w, view)
+		return false
+	}
+	req.Gallery, req.Info = gallery, info
+	reply, err := p.submitConversion(r.Context(), c, ids, req)
 	if err != nil {
 		view.Error = err.Error()
 		renderConvertPage(w, view)
-		return
+		return false
 	}
 	if reply.Warn {
 		view.Warning = reply.Message
 		renderConvertPage(w, view)
-		return
+		return false
 	}
 	http.Redirect(w, r, back, http.StatusSeeOther)
+	return true
 }
 
 func renderConvertPage(w http.ResponseWriter, v convertPageView) {
@@ -176,37 +195,6 @@ func applyFormToView(v *convertPageView, form monplug.Settings) {
 	}
 	v.LockRatio = form.Bool("ratio")
 	v.AllowRecipeLoss = form.Bool("allow_recipe_loss")
-}
-
-// convertImage runs the one-image conversion shared by the popup form and the
-// old relay form: preflight, then a synchronous conversion or a background task.
-func (p *plugin) convertImage(ctx context.Context, c *Converter, cfg Config, gallery string, id int64, info ImageInfo, form monplug.Settings) (monplug.Reply, error) {
-	req, err := ParseForm(form, cfg)
-	if err != nil {
-		return monplug.Reply{Warn: true, Message: truncateRunes(err.Error(), 200)}, nil
-	}
-	req.Gallery = gallery
-	req.ImageID = id
-	req.Info = &info
-
-	if reply, stop := preflightReply(info, req, cfg.MaxMegapixels); stop {
-		return reply, nil
-	}
-	if ShouldRunSync(info, req) {
-		res, err := c.Convert(ctx, req)
-		if err != nil {
-			return monplug.Reply{}, err
-		}
-		return replyForResult(res), nil
-	}
-
-	label := formatName(req.Target)
-	task, err := p.Task(ctx, truncateRunes("convert to "+label, 40), 1)
-	if err != nil {
-		return monplug.Reply{}, err
-	}
-	p.Go(func(ctx context.Context) { p.runTask(ctx, task, c, []ConvertRequest{req}) })
-	return monplug.Reply{Message: truncateRunes("Converting to "+label+"...", 200)}, nil
 }
 
 // safeBack follows back only when it stays on monbooru's own host; back comes

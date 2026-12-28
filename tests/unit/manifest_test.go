@@ -73,16 +73,16 @@ func TestManifestRelease(t *testing.T) {
 		Version  string
 		Contract int
 		Grants   []string
-		Slot     []struct{ ID string }
+		Slot     []struct{ ID, Slot, Label, Mode, Media, Path string }
 		Settings map[string]setting
 	}
 	if _, err := toml.DecodeFile("plugin.toml", &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "1.8.0" || m.Contract != 2 || !reflect.DeepEqual(m.Grants, []string{"read", "write"}) {
+	if m.Version != "1.8.1" || m.Contract != 2 || !reflect.DeepEqual(m.Grants, []string{"read", "write"}) {
 		t.Errorf("version, contract or grants: %s %d %v", m.Version, m.Contract, m.Grants)
 	}
-	ids := []string{"convert", "status"}
+	ids := []string{"convert", "batch-convert", "status"}
 	for _, prefix := range []string{"to-", "viewer-", "batch-"} {
 		for _, suffix := range []string{"webp", "jpeg", "png", "jxl", "avif"} {
 			ids = append(ids, prefix+suffix)
@@ -90,6 +90,9 @@ func TestManifestRelease(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, slot := range m.Slot {
+		if slot.ID == "batch-convert" && (slot.Slot != "batch-bar" || slot.Label != "Convert" || slot.Mode != "relay" || slot.Media != "image" || slot.Path != "/selection" || seen["batch-webp"]) {
+			t.Errorf("wrong selection Convert button or order: %+v", slot)
+		}
 		seen[slot.ID] = true
 	}
 	if len(m.Slot) != len(ids) {
@@ -101,6 +104,7 @@ func TestManifestRelease(t *testing.T) {
 		}
 	}
 	want := map[string]setting{
+		"monbooru_url":              {Type: "text", Default: ""},
 		"format":                    {"choice", "webp", 0, 0, []string{"webp", "jpeg", "png", "jxl", "avif"}},
 		"quality":                   {"int", int64(90), 1, 100, nil},
 		"skip_same":                 {Type: "bool", Default: true},
@@ -116,7 +120,7 @@ func TestManifestRelease(t *testing.T) {
 		"jpegli_progressive_level":  {"choice", "auto", 0, 0, []string{"auto", "0", "1", "2"}},
 	}
 	if len(m.Settings) != len(want) {
-		t.Errorf("got %d settings, want 13", len(m.Settings))
+		t.Errorf("got %d settings, want %d", len(m.Settings), len(want))
 	}
 	for key, w := range want {
 		if got := m.Settings[key]; !reflect.DeepEqual(got, w) {

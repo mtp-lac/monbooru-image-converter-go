@@ -35,6 +35,7 @@ func defaultConfig() Config {
 // outside its allowed range.
 func ConfigFromSettings(s monplug.Settings) Config {
 	cfg := defaultConfig()
+	cfg.MonbooruURL = strings.TrimSpace(s.Text("monbooru_url"))
 	cfg.Tuning.CJXLEffort = settingEffort(s, "cjxl_effort")
 	cfg.Tuning.JixelEffort = settingEffort(s, "jixel_effort")
 	cfg.Tuning.AVIFSpeed = settingChoice(s, "avif_speed", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10")

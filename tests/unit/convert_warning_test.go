@@ -111,14 +111,20 @@ func TestConvertNeverReportsDroppedExtraPNGTextChunks(t *testing.T) {
 	assertKeptICCWarn(t, "task summary", summary, nil)
 }
 
-// The Convert popup goes through convertImage and replyForResult.
+// The Convert popup goes through submitConversion and replyForResult.
 func TestPopupConversionNeverReportsDroppedExtraPNGTextChunks(t *testing.T) {
 	p := newWarningTestPlugin(t, extraTextAndGRAYICCPNG(t))
 	form := monplug.Settings{"format": "webp", "quality": float64(80), "ratio": true}
 	c, cfg := p.converter()
-	reply, err := p.convertImage(context.Background(), c, cfg, "g", 1, warningTestInfo(), form)
+	req, err := ParseForm(form, cfg)
 	if err != nil {
-		t.Fatalf("convertImage: %v", err)
+		t.Fatal(err)
+	}
+	info := warningTestInfo()
+	req.Gallery, req.Info = "g", &info
+	reply, err := p.submitConversion(context.Background(), c, []int64{1}, req)
+	if err != nil {
+		t.Fatalf("submitConversion: %v", err)
 	}
 	if reply.Warn {
 		t.Fatalf("popup conversion was refused: %q", reply.Message)

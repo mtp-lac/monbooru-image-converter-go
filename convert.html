@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Convert image #{{.ID}}</title>
+{{define "title"}}Convert {{if gt .Count 1}}{{.Count}} selected images{{else}}image #{{.ID}}{{end}}{{end}}
+<title>{{template "title" .}}</title>
 <!-- /theme.css changes these colours when another theme is used. Without
      color-scheme, Chromium shows a white background. -->
 <style>
@@ -50,13 +51,18 @@
 <main>
   <header>
     <div class="title-row">
-      <h1>Convert image #{{.ID}}</h1>
-      <a class="back" href="{{.Back}}">Back to image</a>
+      <h1>{{template "title" .}}</h1>
+      <a class="back" href="{{.Back}}">Back to {{if .Selection}}gallery{{else}}image{{end}}</a>
     </div>
     {{if .HasInfo}}
     <dl class="meta">
+      {{if gt .Count 1}}
+      <div><dt>Gallery</dt><dd>{{.Gallery}}</dd></div>
+      <div><dt>Arguments</dt><dd>Checked per image</dd></div>
+      {{else}}
       <div><dt>Current</dt><dd>{{.Current}}</dd></div>
       <div><dt>Arguments</dt><dd>{{.Prompts}}</dd></div>
+      {{end}}
       <div><dt>Encoders</dt><dd>{{.Encoders}}</dd></div>
     </dl>
     {{end}}
@@ -89,11 +95,12 @@
       <label><input type="checkbox" name="allow_recipe_loss"{{if .AllowRecipeLoss}} checked{{end}}> Allow recipe loss <span class="hint-inline">Needed when the target format drops stored SD/ComfyUI prompts.</span></label>
     </div>
     <div class="notes">
+      {{if gt .Count 1}}<p class="hint">With aspect ratio locked, set one dimension. Each image keeps its own proportions. Width takes priority if both dimensions are set.</p>{{end}}
       <p class="hint">PNG and WebP keep SD + ComfyUI prompts; JPEG keeps SD only; JPEG XL and AVIF keep neither in Monbooru. Extra PNG text chunks are kept only in PNG.</p>
       {{if .LosslessJPEG}}<p class="hint">JPEG → JPEG XL is lossless by default when no resize is requested; the original JPEG (and its metadata) is preserved and restored when converting back to JPEG.</p>{{end}}
     </div>
     <div class="actions">
-      <button type="submit" class="primary">Convert</button>
+      <button type="submit" class="primary">Convert{{if gt .Count 1}} {{.Count}} images{{end}}</button>
       <a class="cancel" href="{{.Back}}">Cancel</a>
     </div>
   </form>

@@ -106,6 +106,7 @@ type EncoderTuning struct {
 
 // Config is the resolved plugin settings (see plugin.toml [settings]).
 type Config struct {
+	MonbooruURL     string
 	Tuning          EncoderTuning
 	DefaultFormat   Format
 	Quality         int

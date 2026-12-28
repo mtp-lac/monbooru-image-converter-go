@@ -24,6 +24,7 @@ def save_settings(**kw):
     data = {
         "_csrf": d.CSRF,
         "set_format": "webp",
+        "set_monbooru_url": "",
         "set_quality": "90",
         "set_skip_same": "1",
         "set_allow_recipe_loss": "1",

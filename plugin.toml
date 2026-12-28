@@ -1,5 +1,5 @@
 contract        = 2
-version         = "1.8.0"
+version         = "1.8.1"
 description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata, with lossless JPEG ↔ JXL transcoding and optional jpegli JPEG encoding."
 command         = "./image-converter-go"
 command_windows = "./image-converter-go.exe"
@@ -53,6 +53,14 @@ label = "→ AVIF"
 mode  = "relay"
 media = "image"
 path  = "/convert/avif"
+
+[[slot]]
+id    = "batch-convert"
+slot  = "batch-bar"
+label = "Convert"
+mode  = "relay"
+media = "image"
+path  = "/selection"
 
 [[slot]]
 id    = "batch-webp"
@@ -145,6 +153,12 @@ label   = "Default format"
 hint    = "Used by the Convert popup when it opens."
 default = "webp"
 choices = ["webp", "jpeg", "png", "jxl", "avif"]
+
+[settings.monbooru_url]
+type    = "text"
+label   = "Monbooru URL for selection links"
+hint    = "Leave blank for local use. For remote access, enter the Monbooru address you use in your browser, including https:// or http://."
+default = ""
 
 [settings.quality]
 type    = "int"

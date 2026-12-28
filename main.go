@@ -35,10 +35,11 @@ type runtimeState struct {
 
 type plugin struct {
 	*monplug.Plugin
-	options EncoderOptions
-	state   atomic.Pointer[runtimeState]
-	toolsMu sync.Mutex
-	prober  *toolProber
+	selections selectionStore
+	options    EncoderOptions
+	state      atomic.Pointer[runtimeState]
+	toolsMu    sync.Mutex
+	prober     *toolProber
 }
 
 func main() {
@@ -55,6 +56,8 @@ func newPlugin() *plugin {
 
 	base.OnSettings = p.applySettings
 	base.Handle("/convert/{gallery}/{image_id}", p.convertPage)
+	base.Relay("/selection", p.selectionLink)
+	base.Handle("/selection/{key}", p.selectionPage)
 	base.Status("/status", p.status)
 	for _, target := range []Format{FormatWebP, FormatJPEG, FormatPNG, FormatJXL, FormatAVIF} {
 		base.Relay("/convert/"+string(target), p.quickHandler(target))
@@ -170,50 +173,52 @@ func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click
 			return monplug.Reply{Warn: true, Message: "No images selected."}, nil
 		}
 		c, cfg := p.converter()
-		reqs := make([]ConvertRequest, 0, len(ids))
-		for _, id := range ids {
-			reqs = append(reqs, ConvertRequest{
-				Gallery:         click.Gallery,
-				ImageID:         id,
-				Target:          target,
-				Quality:         cfg.Quality,
-				Width:           0,
-				Height:          0,
-				LockRatio:       true,
-				AllowRecipeLoss: cfg.AllowRecipeLoss,
-				SkipSame:        cfg.SkipSame,
-			})
+		req := ConvertRequest{
+			Gallery: click.Gallery, Target: target, Quality: cfg.Quality,
+			LockRatio: true, AllowRecipeLoss: cfg.AllowRecipeLoss, SkipSame: cfg.SkipSame,
 		}
-		label := formatName(target)
+		return p.submitConversion(ctx, c, ids, req)
+	}
+}
 
-		if len(ids) == 1 {
-			info, err := c.ImageInfo(ctx, click.Gallery, ids[0])
+// Both the form and quick buttons use one settings snapshot for the whole selection.
+func (p *plugin) submitConversion(ctx context.Context, c *Converter, ids []int64, req ConvertRequest) (monplug.Reply, error) {
+	if len(ids) == 1 {
+		req.ImageID = ids[0]
+		if req.Info == nil {
+			info, err := c.ImageInfo(ctx, req.Gallery, req.ImageID)
 			if err != nil {
 				return monplug.Reply{}, err
 			}
-			reqs[0].Info = &info
-			if reply, stop := preflightReply(info, reqs[0], cfg.MaxMegapixels); stop {
-				return reply, nil
+			req.Info = &info
+		}
+		if reply, stop := preflightReply(*req.Info, req, c.MaxMegapixels); stop {
+			return reply, nil
+		}
+		if ShouldRunSync(*req.Info, req) {
+			res, err := c.Convert(ctx, req)
+			if err != nil {
+				return monplug.Reply{}, err
 			}
-			if ShouldRunSync(info, reqs[0]) {
-				res, err := c.Convert(ctx, reqs[0])
-				if err != nil {
-					return monplug.Reply{}, err
-				}
-				return replyForResult(res), nil
-			}
+			return replyForResult(res), nil
 		}
-
-		task, err := p.Task(ctx, truncateRunes("convert to "+label, 40), len(ids))
-		if err != nil {
-			return monplug.Reply{}, err
-		}
-		p.Go(func(ctx context.Context) { p.runTask(ctx, task, c, reqs) })
-		if len(ids) == 1 {
-			return monplug.Reply{Message: truncateRunes("Converting to "+label+"...", 200)}, nil
-		}
-		return monplug.Reply{Message: truncateRunes(fmt.Sprintf("Converting %d image(s) to %s...", len(ids), label), 200)}, nil
 	}
+
+	label := formatName(req.Target)
+	task, err := p.Task(ctx, truncateRunes("convert to "+label, 40), len(ids))
+	if err != nil {
+		return monplug.Reply{}, err
+	}
+	reqs := make([]ConvertRequest, len(ids))
+	for i, id := range ids {
+		reqs[i] = req
+		reqs[i].ImageID = id
+	}
+	p.Go(func(ctx context.Context) { p.runTask(ctx, task, c, reqs) })
+	if len(ids) == 1 {
+		return monplug.Reply{Message: "Converting to " + label + "..."}, nil
+	}
+	return monplug.Reply{Message: fmt.Sprintf("Converting %d images to %s...", len(ids), label)}, nil
 }
 
 func (p *plugin) runTask(ctx context.Context, task *monplug.Task, c *Converter, reqs []ConvertRequest) {
