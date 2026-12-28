@@ -22,10 +22,7 @@ func (c *Converter) encodeJPEG(ctx context.Context, img image.Image, quality int
 
 	if useJPEGli {
 		if c.Tools.JPEGLI == "" {
-			return nil, nil, errors.New("JPEG encoding with jpegli needs cjpegli; put it in the plugin folder or set the tools folder in the plugin settings")
-		}
-		if _, err := parseEncoderArgs("cjpegli_extra_args", c.JPEGLIArgs); err != nil {
-			return nil, nil, err
+			return nil, nil, errors.New("JPEG encoding with jpegli needs cjpegli" + toolInstallHint)
 		}
 		var err error
 		out, err = c.encodeJPEGli(ctx, img, quality)
@@ -72,11 +69,7 @@ func (c *Converter) encodeJPEGli(ctx context.Context, img image.Image, quality i
 	if err := os.WriteFile(inPath, pngBytes, 0o600); err != nil {
 		return nil, err
 	}
-	extraArgs, err := parseEncoderArgs("cjpegli_extra_args", c.JPEGLIArgs)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := RunTool(ctx, c.Tools.JPEGLI, jpegliArgs(inPath, outPath, quality, extraArgs...)...); err != nil {
+	if _, err := RunTool(ctx, c.Tools.JPEGLI, jpegliArgs(inPath, outPath, quality)...); err != nil {
 		return nil, err
 	}
 
@@ -93,7 +86,6 @@ func (c *Converter) encodeJPEGli(ctx context.Context, img image.Image, quality i
 	return out, nil
 }
 
-func jpegliArgs(inPath, outPath string, quality int, extraArgs ...string) []string {
-	args := []string{inPath, outPath, "-q", strconv.Itoa(clampQuality(quality)), "--yuv", "--quiet"}
-	return append(args, extraArgs...)
+func jpegliArgs(inPath, outPath string, quality int) []string {
+	return []string{inPath, outPath, "-q", strconv.Itoa(clampQuality(quality)), "--yuv", "--quiet"}
 }

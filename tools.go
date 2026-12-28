@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	toolInstallHint  = ". Put it in the plugin folder, add it to PATH, or set MONBOORU_CONVERTER_TOOLS (standalone)."
 	toolOutputLimit  = 1 << 20 // 1 MiB
 	toolErrorTail    = 500
 	toolProbeTimeout = 3 * time.Second
@@ -82,15 +83,19 @@ var toolDefinitions = []toolDefinition{
 	},
 }
 
-// DiscoverTools resolves and validates the external encoders/decoders in the
-// folders of toolBaseDirs(toolsDir) and on PATH. It never returns a path that
-// failed its version probe; missing tools stay empty. Each binary is run at
-// most once per call, even when it is a candidate for several tools or reached
-// through several names.
-func DiscoverTools(toolsDir string) Toolchain {
+// DiscoverTools performs a single scan without retaining probe results.
+func DiscoverTools() Toolchain { return newToolProber().discover() }
+
+// Only carry forward files seen this scan. A removed tool must be probed
+// when reinstalled, even if the size and modification time are identical.
+func (p *toolProber) discover() Toolchain {
 	var tc Toolchain
-	probes := newToolProber()
-	bases := toolBaseDirs(toolsDir)
+	probes := &toolScan{
+		previous: p.runs,
+		runs:     make(map[probeKey]toolProbe),
+		paths:    make(map[string]string),
+	}
+	bases := toolBaseDirs()
 	for _, def := range toolDefinitions {
 		if path := findInBaseDirs(def, bases, probes); path != "" {
 			setTool(&tc, def.kind, path)
@@ -107,6 +112,7 @@ func DiscoverTools(toolsDir string) Toolchain {
 			}
 		}
 	}
+	p.runs = probes.runs
 	return tc
 }
 
@@ -129,12 +135,9 @@ func setTool(tc *Toolchain, kind toolKind, path string) {
 	}
 }
 
-// toolBaseDirs lists the folders searched for the tools, in order and without
-// duplicates: MONBOORU_CONVERTER_TOOLS, the tools_dir setting, then the
-// plugin's own folder and its bin subfolder. PATH is searched after them, by
-// binary name. Nothing else is assumed: no other location is scanned and
-// nothing is downloaded.
-func toolBaseDirs(toolsDir string) []string {
+// toolBaseDirs returns the environment override, the plugin folder and its
+// bin subfolder in order, without duplicates. PATH is searched separately.
+func toolBaseDirs() []string {
 	var dirs []string
 	add := func(d string) {
 		d = strings.TrimSpace(d)
@@ -149,7 +152,6 @@ func toolBaseDirs(toolsDir string) []string {
 		dirs = append(dirs, d)
 	}
 	add(os.Getenv("MONBOORU_CONVERTER_TOOLS"))
-	add(toolsDir)
 	if folder := pluginFolder(); folder != "" {
 		add(folder)
 		add(filepath.Join(folder, "bin"))
@@ -177,7 +179,7 @@ func pluginFolder() string {
 	return wd
 }
 
-func findInBaseDirs(def toolDefinition, bases []string, probes *toolProber) string {
+func findInBaseDirs(def toolDefinition, bases []string, probes *toolScan) string {
 	for _, base := range bases {
 		for _, rel := range def.cands {
 			for _, path := range candidatePaths(base, rel) {
@@ -202,49 +204,80 @@ func candidatePaths(base, rel string) []string {
 	return []string{filepath.Join(base, bare), filepath.Join(base, rel)}
 }
 
-// toolProbe is the outcome of running one candidate binary with its probe
-// argument. ok is false when the file is missing, is not a regular file or did
-// not answer in time; out is then meaningless.
+type probeKey struct{ path, arg string }
+
 type toolProbe struct {
-	out []byte
-	ok  bool
+	size    int64
+	modTime time.Time
+	out     []byte
+	ok      bool
 }
 
-// toolProber caches the probes of one DiscoverTools call, so a binary that is
-// a candidate for several tools (cjxl.exe is tried as reference cjxl and as
-// jixel-cli, and again as "cjxl" from PATH) is run only once and its output is
-// matched against each expectation. It also remembers PATH lookups. A
-// toolProber belongs to one discovery and is not shared between goroutines.
-type toolProber struct {
-	runs  map[string]toolProbe
-	paths map[string]string
-}
+// The watcher serializes scans. Only completed probe results are reusable.
+type toolProber struct{ runs map[probeKey]toolProbe }
 
-func newToolProber() *toolProber {
-	return &toolProber{
-		runs:  map[string]toolProbe{},
-		paths: map[string]string{},
-	}
+func newToolProber() *toolProber { return &toolProber{} }
+
+type toolScan struct {
+	previous, runs map[probeKey]toolProbe
+	paths          map[string]string
 }
 
 // runBinary runs one candidate binary with its probe argument; tests replace
 // it to answer without a real executable.
 var runBinary = runProcess
 
-// runProcess runs path with arg and returns its combined output. ok is false
-// when it did not answer within toolProbeTimeout; the exit status is not
-// consulted, only the output is.
+// Build a non-nil environment even if the parent has no allowed variables.
+func toolEnvFrom(environ []string) []string {
+	env := []string{}
+	for _, entry := range environ {
+		name, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if runtime.GOOS == "windows" {
+			name = strings.ToUpper(name)
+			if name == "SYSTEMROOT" || name == "COMSPEC" {
+				env = append(env, entry)
+				continue
+			}
+		}
+		switch name {
+		case "PATH", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR", "LANG":
+			env = append(env, entry)
+		default:
+			if strings.HasPrefix(name, "LC_") {
+				env = append(env, entry)
+			}
+		}
+	}
+	return env
+}
+
+func toolEnv() []string { return toolEnvFrom(os.Environ()) }
+
+func newToolCommand(ctx context.Context, waitDelay time.Duration, exe string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = toolEnv()
+	hideWindow(cmd)
+	cmd.WaitDelay = waitDelay
+	return cmd
+}
+
+// Completed probes can print useful help even with a nonzero exit status.
+// Launch failures and timeouts are transient and can be retried next scan.
 func runProcess(path, arg string) ([]byte, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), toolProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, arg)
-	hideWindow(cmd)
-	cmd.WaitDelay = 2 * time.Second
-	out, _ := cmd.CombinedOutput()
-	if ctx.Err() != nil {
+	cmd := newToolCommand(ctx, 2*time.Second, path, arg)
+	out := &limitedBuffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	err := cmd.Run()
+	_, exitError := err.(*exec.ExitError)
+	if ctx.Err() != nil || (err != nil && !exitError) {
 		return nil, false
 	}
-	return out, true
+	return out.Bytes(), true
 }
 
 // probeArg is the argument each tool answers with its version or usage.
@@ -255,18 +288,8 @@ func probeArg(kind toolKind) string {
 	return "-V"
 }
 
-// probeTool runs path with arg once it is known to be a file, never a folder.
-func probeTool(path, arg string) toolProbe {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return toolProbe{}
-	}
-	out, ok := runBinary(path, arg)
-	return toolProbe{out: out, ok: ok}
-}
-
 // lookPath resolves name through PATH, once per call; "" when there is none.
-func (pr *toolProber) lookPath(name string) string {
+func (pr *toolScan) lookPath(name string) string {
 	if found, hit := pr.paths[name]; hit {
 		return found
 	}
@@ -278,13 +301,21 @@ func (pr *toolProber) lookPath(name string) string {
 	return found
 }
 
-// validates reports whether path is a file that answers its probe argument in
-// time and prints what kind is expected to print. A miss is cached as well.
-func (pr *toolProber) validates(path string, kind toolKind) bool {
-	key := probeArg(kind) + "\x00" + filepath.Clean(path)
+// A candidate can serve multiple roles. Run it at most once per scan, even
+// after a transient failure. Reuse completed probes regardless of banner match.
+func (pr *toolScan) validates(path string, kind toolKind) bool {
+	key := probeKey{filepath.Clean(path), probeArg(kind)}
 	probe, hit := pr.runs[key]
 	if !hit {
-		probe = probeTool(path, probeArg(kind))
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		probe = pr.previous[key]
+		if !probe.ok || probe.size != info.Size() || !probe.modTime.Equal(info.ModTime()) {
+			out, ok := runBinary(path, key.arg)
+			probe = toolProbe{size: info.Size(), modTime: info.ModTime(), out: out, ok: ok}
+		}
 		pr.runs[key] = probe
 	}
 	return probe.ok && toolOutputMatches(kind, probe.out)
@@ -320,9 +351,7 @@ func toolOutputMatches(kind toolKind, out []byte) bool {
 // output bounded and never showing a console window on Windows.
 func RunTool(ctx context.Context, exe string, args ...string) ([]byte, error) {
 	name := filepath.Base(exe)
-	cmd := exec.CommandContext(ctx, exe, args...)
-	hideWindow(cmd)
-	cmd.WaitDelay = 5 * time.Second
+	cmd := newToolCommand(ctx, 5*time.Second, exe, args...)
 	out := &limitedBuffer{}
 	cmd.Stdout = out
 	cmd.Stderr = out

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 
 	monplug "github.com/monbooru/registry/sdk/go"
 )
@@ -32,10 +31,6 @@ type Converter struct {
 	TempDir             string // base dir for temp files (plugin data dir); "" means os.TempDir
 	MaxMegapixels       int    // refuse larger sources and outputs; 0 means no limit
 	DisableLosslessJPEG bool   // re-encode pixels instead of lossless JPEG <-> JXL
-	CJXLArgs            string // cjxl_extra_args setting
-	JixelArgs           string // jixel_extra_args setting
-	AVIFEncArgs         string // avifenc_extra_args setting
-	JPEGLIArgs          string // cjpegli_extra_args setting
 }
 
 // ImageInfo reads the image record the conversion checks before downloading.
@@ -340,12 +335,12 @@ func (c *Converter) decodeExternal(ctx context.Context, format Format, data []by
 	switch format {
 	case FormatJXL:
 		if c.Tools.DJXL == "" {
-			return nil, nil, errors.New("JPEG XL images need djxl; put it in the plugin folder or set the tools folder in the plugin settings")
+			return nil, nil, errors.New("JPEG XL images need djxl" + toolInstallHint)
 		}
 		exe, inName = c.Tools.DJXL, "in.jxl"
 	case FormatAVIF:
 		if c.Tools.AVIFDec == "" {
-			return nil, nil, errors.New("AVIF images need avifdec; put it in the plugin folder or set the tools folder in the plugin settings")
+			return nil, nil, errors.New("AVIF images need avifdec" + toolInstallHint)
 		}
 		exe, inName = c.Tools.AVIFDec, "in.avif"
 	default:
@@ -409,7 +404,7 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 		exe, outName, jxlKind = path, "out.jxl", kind
 	case FormatAVIF:
 		if c.Tools.AVIFEnc == "" {
-			return nil, errors.New("AVIF encoding needs avifenc; put it in the plugin folder or set the tools folder in the plugin settings")
+			return nil, errors.New("AVIF encoding needs avifenc" + toolInstallHint)
 		}
 		exe, outName = c.Tools.AVIFEnc, "out.avif"
 	default:
@@ -456,22 +451,11 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 		return nil, err
 	}
 
-	setting, rawArgs := "avifenc_extra_args", c.AVIFEncArgs
-	if target == FormatJXL {
-		setting, rawArgs = "cjxl_extra_args", c.CJXLArgs
-		if jxlKind == JXLEncoderJixel {
-			setting, rawArgs = "jixel_extra_args", c.JixelArgs
-		}
-	}
-	extraArgs, err := parseEncoderArgs(setting, rawArgs)
-	if err != nil {
-		return nil, err
-	}
 	var args []string
 	if target == FormatJXL {
-		args = jxlArgs(jxlKind, inPath, outPath, quality, exifPath, xmpPath, iccPath, extraArgs...)
+		args = jxlArgs(jxlKind, inPath, outPath, quality, exifPath, xmpPath, iccPath)
 	} else {
-		args = avifArgs(inPath, outPath, quality, exifPath, xmpPath, iccPath, extraArgs...)
+		args = avifArgs(inPath, outPath, quality, exifPath, xmpPath, iccPath)
 	}
 
 	if _, err := RunTool(ctx, exe, args...); err != nil {
@@ -507,15 +491,7 @@ func (c *Converter) transcodeJPEGToJXL(ctx context.Context, data []byte) ([]byte
 	if err := os.WriteFile(inPath, data, 0o600); err != nil {
 		return nil, err
 	}
-	setting, rawArgs := "cjxl_extra_args", c.CJXLArgs
-	if kind == JXLEncoderJixel {
-		setting, rawArgs = "jixel_extra_args", c.JixelArgs
-	}
-	extraArgs, err := parseEncoderArgs(setting, rawArgs)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := RunTool(ctx, path, jxlLosslessJPEGArgs(kind, inPath, outPath, extraArgs...)...); err != nil {
+	if _, err := RunTool(ctx, path, jxlLosslessJPEGArgs(kind, inPath, outPath)...); err != nil {
 		return nil, err
 	}
 	out, err := os.ReadFile(outPath)
@@ -539,7 +515,7 @@ func (c *Converter) transcodeJPEGToJXL(ctx context.Context, data []byte) ([]byte
 // its dimensions.
 func (c *Converter) reconstructJPEGFromJXL(ctx context.Context, data []byte) ([]byte, int, int, error) {
 	if c.Tools.DJXL == "" {
-		return nil, 0, 0, errors.New("JPEG XL images need djxl; put it in the plugin folder or set the tools folder in the plugin settings")
+		return nil, 0, 0, errors.New("JPEG XL images need djxl" + toolInstallHint)
 	}
 	dir, err := os.MkdirTemp(c.TempDir, "convert-lossless-*")
 	if err != nil {
@@ -580,23 +556,11 @@ func (c *Converter) reconstructJPEGFromJXL(ctx context.Context, data []byte) ([]
 // metadata is carried by the reconstruction data, so no metadata flags are
 // passed. Reference cjxl writes a container with uncompressed boxes; jixel-cli
 // writes a container on its own.
-func jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string, extraArgs ...string) []string {
+func jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string) []string {
 	if kind == JXLEncoderJixel {
-		set := jixelOptionSet(extraArgs)
-		args := []string{inPath, outPath}
-		if !set["effort"] {
-			args = append(args, "-e", "7")
-		}
-		if !set["lossless_jpeg"] {
-			args = append(args, "-j", "1")
-		}
-		if !set["quiet"] {
-			args = append(args, "--quiet")
-		}
-		return append(args, extraArgs...)
+		return []string{inPath, outPath, "-e", "7", "-j", "1", "--quiet"}
 	}
-	args := []string{inPath, outPath, "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"}
-	return append(args, extraArgs...)
+	return []string{inPath, outPath, "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"}
 }
 
 // jxlArgs is the command line of the JPEG XL encoder kind for an image in
@@ -606,29 +570,19 @@ func jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string, extraArgs ...s
 // force a container, and takes the payloads through its own flags
 // (--exif/--xmp/--icc-profile), which make it write one. An empty payload path
 // adds no argument.
-func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmpPath, iccPath string, extraArgs ...string) []string {
+func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmpPath, iccPath string) []string {
 	if kind == JXLEncoderJixel {
-		set := jixelOptionSet(extraArgs)
-		args := []string{inPath, outPath}
-		if !set["quality"] {
-			args = append(args, "-q", strconv.Itoa(quality))
-		}
-		if !set["effort"] {
-			args = append(args, "-e", "7")
-		}
-		if !set["quiet"] {
-			args = append(args, "--quiet")
-		}
-		if exifPath != "" && !set["exif"] {
+		args := []string{inPath, outPath, "-q", strconv.Itoa(quality), "-e", "7", "--quiet"}
+		if exifPath != "" {
 			args = append(args, "--exif", exifPath)
 		}
-		if xmpPath != "" && !set["xmp"] {
+		if xmpPath != "" {
 			args = append(args, "--xmp", xmpPath)
 		}
-		if iccPath != "" && !set["icc-profile"] {
+		if iccPath != "" {
 			args = append(args, "--icc-profile", iccPath)
 		}
-		return append(args, extraArgs...)
+		return args
 	}
 	args := []string{inPath, outPath, "-q", strconv.Itoa(quality), "-e", "7"}
 	args = append(args, "--container=1", "--compress_boxes=0", "--quiet")
@@ -641,57 +595,12 @@ func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmp
 	if iccPath != "" {
 		args = append(args, "-x", "icc_pathname="+iccPath)
 	}
-	return append(args, extraArgs...)
-}
-
-// jixelOptionSet returns the canonical names of options present in extraArgs.
-// jixel-cli rejects repeating a single-use option, so its command builders omit
-// their own default whenever the user supplies that option. Long options are
-// returned without a --name=value suffix; value-taking short options are mapped
-// to their long names, including attached values (-e9) and clusters ending in
-// such an option (-pe9). Parsing stops at "--".
-func jixelOptionSet(args []string) map[string]bool {
-	present := map[string]bool{}
-	shortValue := map[byte]string{
-		'e': "effort",
-		'q': "quality",
-		'j': "lossless_jpeg",
-		'd': "distance",
-	}
-	for _, arg := range args {
-		if arg == "--" {
-			break
-		}
-		if strings.HasPrefix(arg, "--") {
-			name := strings.TrimPrefix(arg, "--")
-			if i := strings.IndexByte(name, '='); i >= 0 {
-				name = name[:i]
-			}
-			if name != "" {
-				present[name] = true
-			}
-			continue
-		}
-		if len(arg) < 2 || arg[0] != '-' {
-			continue
-		}
-		for i := 1; i < len(arg); i++ {
-			if name, ok := shortValue[arg[i]]; ok {
-				present[name] = true
-				break
-			}
-			// -p and -v are the only value-less short options in jixel-cli.
-			if arg[i] != 'p' && arg[i] != 'v' {
-				break
-			}
-		}
-	}
-	return present
+	return args
 }
 
 // avifArgs is the avifenc command line for an image in inPath: lossless at a
 // quality of 100, 4:4:4 always, then the EXIF/XMP/ICC payloads that exist.
-func avifArgs(inPath, outPath string, quality int, exifPath, xmpPath, iccPath string, extraArgs ...string) []string {
+func avifArgs(inPath, outPath string, quality int, exifPath, xmpPath, iccPath string) []string {
 	var args []string
 	if quality >= 100 {
 		args = append(args, "--lossless", "-y", "444")
@@ -707,27 +616,16 @@ func avifArgs(inPath, outPath string, quality int, exifPath, xmpPath, iccPath st
 	if iccPath != "" {
 		args = append(args, "--icc", iccPath)
 	}
-	args = append(args, extraArgs...)
 	return append(args, inPath, outPath)
-}
-
-// parseEncoderArgs parses one encoder's extra-arguments setting, reporting a
-// malformed value before starting the encoder.
-func parseEncoderArgs(setting, raw string) ([]string, error) {
-	extra, err := ParseExtraArgs(raw)
-	if err != nil {
-		return nil, fmt.Errorf("invalid %s setting: %w", setting, err)
-	}
-	return extra, nil
 }
 
 func jxlEncoderMissingError(enc JXLEncoder) error {
 	switch enc {
 	case JXLEncoderLibJXL:
-		return errors.New("JPEG XL encoding with libjxl needs cjxl; put it in the plugin folder or set the tools folder in the plugin settings")
+		return errors.New("JPEG XL encoding with libjxl needs cjxl" + toolInstallHint)
 	case JXLEncoderJixel:
-		return errors.New("JPEG XL encoding with jixel-cli needs jixel-cli; put it in the plugin folder or set the tools folder in the plugin settings")
+		return errors.New("JPEG XL encoding with jixel-cli needs jixel-cli" + toolInstallHint)
 	default:
-		return errors.New("JPEG XL encoding needs cjxl or jixel-cli; put one in the plugin folder or set the tools folder in the plugin settings")
+		return errors.New("JPEG XL encoding needs cjxl or jixel-cli" + toolInstallHint)
 	}
 }

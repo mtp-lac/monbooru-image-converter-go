@@ -31,7 +31,6 @@ def save_settings(**kw):
         "set_jpeg_encoder": "auto",
         "set_lossless_jpeg": "1",
         "set_max_megapixels": "100",
-        "set_tools_dir": "",
     }
     data.update(kw)
     st, _, body = d.req("POST", "/settings/plugins/image-converter-go/settings", data,

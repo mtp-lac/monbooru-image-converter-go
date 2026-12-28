@@ -46,3 +46,18 @@ func TestManifestOffersQuickConvertButtonsInTheGalleryViewer(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestRetiresEncoderSettings(t *testing.T) {
+	data, err := os.ReadFile("plugin.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^version\s*=\s*"1\.7\.0"\s*$`).Match(data) {
+		t.Error("expected plugin version 1.7.0")
+	}
+	for _, key := range []string{"tools_dir", "_extra_args"} {
+		if strings.Contains(string(data), key) {
+			t.Errorf("manifest contains %s", key)
+		}
+	}
+}

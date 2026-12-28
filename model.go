@@ -102,14 +102,9 @@ type Config struct {
 	SkipSame        bool
 	LosslessJPEG    bool
 	AllowRecipeLoss bool
-	ToolsDir        string
 	JXLEncoder      JXLEncoder
 	JpegEncoder     JpegEncoder
 	MaxMegapixels   int // 0 means no limit
-	CJXLArgs        string
-	JixelArgs       string
-	AVIFEncArgs     string
-	JPEGLIArgs      string
 }
 
 // CICP is the colour information from an AVIF nclx box.
@@ -144,16 +139,16 @@ type ImageInfo struct {
 // ConvertRequest is one image conversion. Width and Height are the requested
 // output size in pixels, 0 meaning keep the source's dimension.
 type ConvertRequest struct {
-	Gallery             string
-	ImageID             int64
-	Target              Format
-	Quality             int
-	Width               int
-	Height              int
-	LockRatio           bool
-	AllowRecipeLoss     bool
-	SkipSame            bool
-	Info                *ImageInfo // optional; handlers pass the record they already read
+	Gallery         string
+	ImageID         int64
+	Target          Format
+	Quality         int
+	Width           int
+	Height          int
+	LockRatio       bool
+	AllowRecipeLoss bool
+	SkipSame        bool
+	Info            *ImageInfo // optional; handlers pass the record they already read
 }
 
 // ConvertResult reports what happened to one image.

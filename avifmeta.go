@@ -178,6 +178,10 @@ func avifParseIloc(c []byte) map[uint32]avifIlocItem {
 	if ver == 1 || ver == 2 {
 		indexSize = int(sizes1 & 0x0F)
 	}
+	if offsetSize > 8 || lengthSize > 8 || baseOffsetSize > 8 || indexSize > 8 {
+		return res
+	}
+	extentBytes := indexSize + offsetSize + lengthSize
 	var itemCount uint32
 	if ver < 2 {
 		if pos+2 > len(c) {
@@ -229,23 +233,21 @@ func avifParseIloc(c []byte) map[uint32]avifIlocItem {
 		}
 		extCount := int(binary.BigEndian.Uint16(c[pos : pos+2]))
 		pos += 2
+		if extCount > 0 {
+			if extentBytes == 0 {
+				continue
+			}
+			if extCount > (len(c)-pos)/extentBytes {
+				break
+			}
+		}
 		item := avifIlocItem{constructionMethod: method, baseOffset: bo}
+		// The field widths and complete list have been checked above.
 		for j := 0; j < extCount; j++ {
-			if indexSize > 0 {
-				if pos+indexSize > len(c) {
-					break
-				}
-				pos += indexSize
-			}
-			eo, ok := avifReadUintBE(c[pos:], offsetSize)
-			if !ok {
-				break
-			}
+			pos += indexSize
+			eo, _ := avifReadUintBE(c[pos:], offsetSize)
 			pos += offsetSize
-			el, ok := avifReadUintBE(c[pos:], lengthSize)
-			if !ok {
-				break
-			}
+			el, _ := avifReadUintBE(c[pos:], lengthSize)
 			pos += lengthSize
 			item.extents = append(item.extents, avifExtent{offset: eo, length: el})
 		}
@@ -255,27 +257,35 @@ func avifParseIloc(c []byte) map[uint32]avifIlocItem {
 }
 
 func avifReadItemData(file []byte, it avifIlocItem, idatStart int) []byte {
-	var out []byte
-	for _, ex := range it.extents {
-		var start uint64
-		switch it.constructionMethod {
-		case 0:
-			start = it.baseOffset + ex.offset
-		case 1:
-			if idatStart < 0 {
-				return nil
-			}
-			start = uint64(idatStart) + it.baseOffset + ex.offset
-		default:
+	limit := uint64(len(file))
+	base := it.baseOffset
+	if base > limit {
+		return nil
+	}
+	switch it.constructionMethod {
+	case 0: // Absolute file offset.
+	case 1:
+		if idatStart < 0 || uint64(idatStart) > limit-base {
 			return nil
 		}
+		base += uint64(idatStart)
+	default:
+		return nil
+	}
+	var out []byte
+	for _, ex := range it.extents {
 		if ex.length == 0 {
 			continue
 		}
-		if start > uint64(len(file)) || ex.length > uint64(len(file))-start {
+		if ex.offset > limit-base {
 			return nil
 		}
-		out = append(out, file[int(start):int(start+ex.length)]...)
+		start := base + ex.offset
+		// Overlapping extents must not expand an item beyond the file size.
+		if ex.length > limit-start || ex.length > limit-uint64(len(out)) {
+			return nil
+		}
+		out = append(out, file[start:start+ex.length]...)
 	}
 	return out
 }

@@ -27,8 +27,7 @@ const (
 // errConversionTimeout marks a conversion that ran past conversionTimeout.
 var errConversionTimeout = fmt.Errorf("timed out after %dm", int(conversionTimeout/time.Minute))
 
-// runtimeState is replaced atomically as a whole, so a reader never sees a
-// config from one settings save with a toolchain scanned for another.
+// Settings and discovery update separate parts of the same atomic snapshot.
 type runtimeState struct {
 	cfg Config
 	tc  Toolchain
@@ -38,6 +37,7 @@ type plugin struct {
 	*monplug.Plugin
 	state   atomic.Pointer[runtimeState]
 	toolsMu sync.Mutex
+	prober  *toolProber
 }
 
 func main() {
@@ -49,9 +49,8 @@ func main() {
 
 func newPlugin() *plugin {
 	base := monplug.New()
-	p := &plugin{Plugin: base}
-	init := runtimeState{cfg: defaultConfig()}
-	p.state.Store(&init)
+	p := &plugin{Plugin: base, prober: newToolProber()}
+	p.state.Store(&runtimeState{cfg: defaultConfig(), tc: p.prober.discover()})
 
 	base.OnSettings = p.applySettings
 	base.Handle("/convert/{gallery}/{image_id}", p.convertPage)
@@ -63,15 +62,19 @@ func newPlugin() *plugin {
 	return p
 }
 
-// applySettings stores the new config together with a toolchain scanned for
-// its tools_dir. Concurrent saves are serialised, so the last save leaves a
-// matching config and toolchain.
+// Settings saves never wait for a running probe or launch a process.
 func (p *plugin) applySettings(s monplug.Settings) {
 	cfg := ConfigFromSettings(s)
-	p.toolsMu.Lock()
-	defer p.toolsMu.Unlock()
-	tc := DiscoverTools(cfg.ToolsDir)
-	p.state.Store(&runtimeState{cfg: cfg, tc: tc})
+	for {
+		old := p.state.Load()
+		next := &runtimeState{cfg: cfg}
+		if old != nil {
+			next.tc = old.tc
+		}
+		if p.state.CompareAndSwap(old, next) {
+			return
+		}
+	}
 }
 
 func (p *plugin) config() Config {
@@ -81,9 +84,7 @@ func (p *plugin) config() Config {
 	return defaultConfig()
 }
 
-// tools returns the cached toolchain. It never scans on a request path: a
-// settings save scans synchronously, and watchTools rescans an incomplete
-// toolchain in the background every toolsRescanInterval.
+// tools returns the last completed scan.
 func (p *plugin) tools() Toolchain {
 	if st := p.state.Load(); st != nil {
 		return st.tc
@@ -114,10 +115,6 @@ func (p *plugin) converter() *Converter {
 		JXLEncoder:          cfg.JXLEncoder,
 		JPEGEncoder:         cfg.JpegEncoder,
 		MaxMegapixels:       cfg.MaxMegapixels,
-		CJXLArgs:            cfg.CJXLArgs,
-		JixelArgs:           cfg.JixelArgs,
-		AVIFEncArgs:         cfg.AVIFEncArgs,
-		JPEGLIArgs:          cfg.JPEGLIArgs,
 		TempDir:             p.DataDir,
 		DisableLosslessJPEG: !cfg.LosslessJPEG,
 	}
@@ -152,8 +149,14 @@ func (p *plugin) maybeRescanTools() {
 	if st == nil || !toolsIncomplete(st.tc, st.cfg.JXLEncoder, st.cfg.JpegEncoder) {
 		return
 	}
-	tc := DiscoverTools(st.cfg.ToolsDir)
-	p.state.Store(&runtimeState{cfg: st.cfg, tc: tc})
+	if p.prober == nil {
+		p.prober = newToolProber()
+	}
+	tc := p.prober.discover()
+	// A save may have finished while a child process was running.
+	for !p.state.CompareAndSwap(st, &runtimeState{cfg: st.cfg, tc: tc}) {
+		st = p.state.Load()
+	}
 }
 
 func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click) (monplug.Reply, error) {

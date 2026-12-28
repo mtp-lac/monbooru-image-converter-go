@@ -253,21 +253,25 @@ func avifAnimated(data []byte) bool {
 
 	// Any top-level moov box means a track (animation) is present.
 	off := uint64(0)
-	for off+8 <= uint64(len(data)) {
+	for uint64(len(data))-off >= 8 {
+		remaining := uint64(len(data)) - off
 		size := uint64(binary.BigEndian.Uint32(data[off : off+4]))
 		typ := string(data[off+4 : off+8])
 		if typ == "moov" {
 			return true
 		}
 		if size == 1 {
-			if off+16 > uint64(len(data)) {
+			if remaining < 16 {
 				return false
 			}
 			size = binary.BigEndian.Uint64(data[off+8 : off+16])
+			if size < 16 {
+				return false
+			}
 		} else if size == 0 {
 			return false
 		}
-		if size < 8 || off+size > uint64(len(data)) {
+		if size < 8 || size > remaining {
 			return false
 		}
 		off += size
@@ -277,7 +281,7 @@ func avifAnimated(data []byte) bool {
 
 func jxlAnimated(ctx context.Context, data []byte, tools Toolchain, tempDir string) (bool, error) {
 	if tools.JXLInfo == "" {
-		return false, errors.New("JPEG XL images need jxlinfo to check for animations; put it in the plugin folder or set the tools folder in the plugin settings")
+		return false, errors.New("JPEG XL images need jxlinfo to check for animations" + toolInstallHint)
 	}
 	f, err := os.CreateTemp(tempDir, "monbooru-jxlinfo-*.jxl")
 	if err != nil {

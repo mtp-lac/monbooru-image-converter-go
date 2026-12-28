@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	monplug "github.com/monbooru/registry/sdk/go"
 )
@@ -104,13 +105,13 @@ func candidate(base, rel string) string {
 	return candidatePaths(base, rel)[0]
 }
 
-// add creates an empty tool file at path that answers with text.
+// add creates a tool file at path that answers with text.
 func (f *fakeBinaries) add(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("create %s: %v", filepath.Dir(path), err)
 	}
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
 		t.Fatalf("create %s: %v", path, err)
 	}
 	f.banners[path] = text
@@ -150,29 +151,24 @@ func TestToolBaseDirs(t *testing.T) {
 
 	t.Setenv("MONBOORU_CONVERTER_TOOLS", "")
 	want := []string{pluginDir, bin}
-	if got := toolBaseDirs("  "); !reflect.DeepEqual(got, want) {
-		t.Fatalf("toolBaseDirs(\"\") = %q, want the plugin folder and its bin: %q", got, want)
+	if got := toolBaseDirs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("toolBaseDirs() = %q, want the plugin folder and its bin: %q", got, want)
 	}
 
 	t.Setenv("MONBOORU_CONVERTER_TOOLS", " E ")
-	want = []string{"E", "T", pluginDir, bin}
-	if got := toolBaseDirs(" T "); !reflect.DeepEqual(got, want) {
-		t.Fatalf("toolBaseDirs = %q, want %q (environment, tools_dir, plugin folder, bin)", got, want)
+	want = []string{"E", pluginDir, bin}
+	if got := toolBaseDirs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("toolBaseDirs = %q, want %q (environment, plugin folder, bin)", got, want)
 	}
 
 	// A folder named twice is searched once.
 	t.Setenv("MONBOORU_CONVERTER_TOOLS", pluginDir)
-	want = []string{pluginDir, "T", bin}
-	if got := toolBaseDirs("T"); !reflect.DeepEqual(got, want) {
-		t.Fatalf("toolBaseDirs = %q, want %q", got, want)
+	if got := toolBaseDirs(); !reflect.DeepEqual(got, []string{pluginDir, bin}) {
+		t.Fatalf("duplicate base directories: %q", got)
 	}
 	t.Setenv("MONBOORU_CONVERTER_TOOLS", "")
-	if got := toolBaseDirs(pluginDir); !reflect.DeepEqual(got, []string{pluginDir, bin}) {
-		t.Fatalf("toolBaseDirs(plugin folder) = %q, want %q", got, []string{pluginDir, bin})
-	}
-
 	// No location specific to one machine or one install is scanned.
-	for _, dir := range toolBaseDirs("") {
+	for _, dir := range toolBaseDirs() {
 		if strings.Contains(dir, "XL Converter") {
 			t.Fatalf("toolBaseDirs hardcodes an install folder: %q", dir)
 		}
@@ -240,7 +236,7 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 		f.add(t, candidate(pluginDir, "avifdec.exe"), bannerAVIF)
 		f.add(t, candidate(pluginDir, "cjpegli.exe"), bannerJPEGLI)
 
-		tc := DiscoverTools("")
+		tc := DiscoverTools()
 		want := Toolchain{
 			CJXL:    candidate(pluginDir, "cjxl.exe"),
 			Jixel:   candidate(pluginDir, "jixel-cli.exe"),
@@ -262,13 +258,12 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 		f.probedOnce(t)
 	})
 
-	t.Run("libjxl and libavif subfolders of tools_dir", func(t *testing.T) {
-		pluginDir := t.TempDir()
-		f := installFakeTools(t, pluginDir)
+	t.Run("libjxl and libavif subfolders of plugin folder", func(t *testing.T) {
 		dir := t.TempDir()
+		f := installFakeTools(t, dir)
 		f.addToolchain(t, dir, "sub")
 
-		tc := DiscoverTools(dir)
+		tc := DiscoverTools()
 		if tc.CJXL != candidate(filepath.Join(dir, "libjxl"), "cjxl.exe") ||
 			tc.DJXL != candidate(filepath.Join(dir, "libjxl"), "djxl.exe") ||
 			tc.JXLInfo != candidate(filepath.Join(dir, "libjxl"), "jxlinfo.exe") {
@@ -298,7 +293,7 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 		f := installFakeTools(t, pluginDir)
 		f.addToolchain(t, filepath.Join(pluginDir, "bin"), "bare")
 
-		if tc := DiscoverTools(""); !tc.Ready() || tc.JXLInfo == "" || !tc.HasJPEGLI() {
+		if tc := DiscoverTools(); !tc.Ready() || tc.JXLInfo == "" || !tc.HasJPEGLI() {
 			t.Errorf("DiscoverTools = %+v, want the tools of the bin subfolder", tc)
 		}
 		f.probedOnce(t)
@@ -307,13 +302,12 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 	// cjxl.exe is in both candidate lists: it is probed for reference cjxl,
 	// found to be jixel-cli, and matched again as jixel from the cache.
 	t.Run("one probe for jixel-cli named cjxl.exe", func(t *testing.T) {
-		pluginDir := t.TempDir()
-		f := installFakeTools(t, pluginDir)
 		dir := t.TempDir()
+		f := installFakeTools(t, dir)
 		jixelPath := candidate(filepath.Join(dir, "libjxl"), "cjxl.exe")
 		f.add(t, jixelPath, bannerJixel)
 
-		tc := DiscoverTools(dir)
+		tc := DiscoverTools()
 		if tc.CJXL != "" {
 			t.Errorf("CJXL = %q, want empty: jixel-cli is not reference libjxl", tc.CJXL)
 		}
@@ -328,13 +322,12 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 	// A reference cjxl is found as cjxl, then rejected as jixel without being
 	// run again.
 	t.Run("reference cjxl is not jixel", func(t *testing.T) {
-		pluginDir := t.TempDir()
-		f := installFakeTools(t, pluginDir)
 		dir := t.TempDir()
+		f := installFakeTools(t, dir)
 		refPath := candidate(dir, "cjxl.exe")
 		f.add(t, refPath, bannerReference)
 
-		tc := DiscoverTools(dir)
+		tc := DiscoverTools()
 		if tc.CJXL != refPath {
 			t.Errorf("CJXL = %q, want %q", tc.CJXL, refPath)
 		}
@@ -346,23 +339,22 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 		}
 	})
 
-	// MONBOORU_CONVERTER_TOOLS is searched before tools_dir, so each folder
-	// can hold what it has.
-	t.Run("environment folder before tools_dir", func(t *testing.T) {
+	// A partial environment override still allows tools from the plugin folder.
+	t.Run("environment folder before plugin folder", func(t *testing.T) {
 		pluginDir := t.TempDir()
 		f := installFakeTools(t, pluginDir)
-		envDir, dir := t.TempDir(), t.TempDir()
+		envDir, dir := t.TempDir(), pluginDir
 		t.Setenv("MONBOORU_CONVERTER_TOOLS", envDir)
 		f.add(t, candidate(envDir, "cjxl.exe"), bannerReference)
 		f.add(t, candidate(dir, "cjxl.exe"), bannerReference)
 		f.add(t, candidate(dir, "jixel-cli.exe"), bannerJixel)
 
-		tc := DiscoverTools(dir)
+		tc := DiscoverTools()
 		if tc.CJXL != candidate(envDir, "cjxl.exe") {
 			t.Errorf("CJXL = %q, want the one of MONBOORU_CONVERTER_TOOLS", tc.CJXL)
 		}
 		if tc.Jixel != candidate(dir, "jixel-cli.exe") {
-			t.Errorf("Jixel = %q, want the one of tools_dir", tc.Jixel)
+			t.Errorf("Jixel = %q, want the one in the plugin folder", tc.Jixel)
 		}
 	})
 
@@ -370,7 +362,7 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 		pluginDir := t.TempDir()
 		f := installFakeTools(t, pluginDir)
 
-		if tc := DiscoverTools(t.TempDir()); tc != (Toolchain{}) {
+		if tc := DiscoverTools(); tc != (Toolchain{}) {
 			t.Errorf("DiscoverTools without tools = %+v, want empty", tc)
 		}
 		if len(f.counts) != 0 {
@@ -380,104 +372,57 @@ func TestDiscoverToolsLayouts(t *testing.T) {
 
 	// A folder that carries a tool's name is not executed.
 	t.Run("folder named like a tool", func(t *testing.T) {
-		pluginDir := t.TempDir()
-		f := installFakeTools(t, pluginDir)
 		dir := t.TempDir()
+		f := installFakeTools(t, dir)
 		if err := os.MkdirAll(candidate(dir, "cjxl.exe"), 0o755); err != nil {
 			t.Fatalf("create folder: %v", err)
 		}
 
-		if tc := DiscoverTools(dir); tc.CJXL != "" || len(f.counts) != 0 {
+		if tc := DiscoverTools(); tc.CJXL != "" || len(f.counts) != 0 {
 			t.Errorf("DiscoverTools = %+v after %d runs, want nothing run", tc, len(f.counts))
 		}
 	})
 }
 
 func TestPluginToolsRescan(t *testing.T) {
-	pluginDir := t.TempDir()
-	f := installFakeTools(t, pluginDir)
 	dir := t.TempDir()
-	// A cjxl.exe that prints nothing is run once per scan and never accepted,
-	// so it counts the scans.
-	refPath := candidate(dir, "cjxl.exe")
-	f.add(t, refPath, "")
-
-	cfg := defaultConfig()
-	cfg.ToolsDir = dir
+	f := installFakeTools(t, dir)
+	ref, dec := candidate(dir, "cjxl.exe"), candidate(dir, "djxl.exe")
+	f.add(t, ref, "unrecognized")
+	f.add(t, dec, bannerReference)
 	p := &plugin{Plugin: &monplug.Plugin{}}
-	p.state.Store(&runtimeState{cfg: cfg, tc: Toolchain{}})
-
-	// tools() is a cache read; it never scans on a request path.
-	if tc := p.tools(); tc.CJXL != "" || len(f.counts) != 0 {
-		t.Fatalf("tools() = %+v after %d runs, want the cached empty toolchain", tc, len(f.counts))
+	p.applySettings(monplug.Settings{"quality": float64(72), "tools_dir": t.TempDir()})
+	if len(f.counts) != 0 || p.tools() != (Toolchain{}) {
+		t.Errorf("settings or tools() ran probes: %v", f.counts)
 	}
-
-	// The background rescan scans an incomplete toolchain.
 	p.maybeRescanTools()
-	scans := f.counts[refPath]
-	if scans != 1 {
-		t.Fatalf("maybeRescanTools scanned %d times, want 1", scans)
-	}
-	if tc := p.tools(); tc.CJXL != "" {
-		t.Fatalf("tools() = %+v, want the incomplete cached toolchain", tc)
+	p.maybeRescanTools()
+	if tc := p.tools(); tc.CJXL != "" || tc.DJXL != dec || f.counts[ref] != 1 || f.counts[dec] != 1 {
+		t.Errorf("unchanged tools: %+v, probes %v", tc, f.counts)
 	}
 
-	// Tools are installed: the next background pass finds them.
-	f.banners[refPath] = bannerReference
-	f.add(t, candidate(dir, "djxl.exe"), bannerReference)
-	f.add(t, candidate(dir, "jxlinfo.exe"), bannerJXLInfo)
-	f.add(t, candidate(dir, "avifenc.exe"), bannerAVIF)
-	f.add(t, candidate(dir, "avifdec.exe"), bannerAVIF)
+	// Change size as well as the banner, even on coarse timestamp filesystems.
+	f.addToolchain(t, dir, "bare")
+	jpeg := candidate(dir, "cjpegli.exe")
+	if err := os.Remove(jpeg); err != nil {
+		t.Fatal(err)
+	}
 	p.maybeRescanTools()
-	tc := p.tools()
-	if !tc.HasJXLFor(JXLEncoderAuto) || !tc.HasAVIF() || tc.CJXL != refPath {
-		t.Fatalf("tools() after install = %+v, want the complete toolchain", tc)
+	if tc := p.tools(); !tc.Ready() || tc.CJXL != ref || f.counts[ref] != 2 {
+		t.Fatalf("after install: %+v, probes %v", tc, f.counts)
 	}
-	if tc.HasJPEGLI() {
-		t.Fatalf("tools() after install = %+v, unexpectedly found cjpegli", tc)
-	}
-	scans = f.counts[refPath]
-
-	// Auto JPEG encoding does not need cjpegli: the toolchain stays complete,
-	// so the background watcher stops probing.
+	f.add(t, jpeg, bannerJPEGLI)
 	p.maybeRescanTools()
-	if f.counts[refPath] != scans {
-		t.Fatalf("complete toolchain scanned %d times, want %d", f.counts[refPath], scans)
+	if f.counts[jpeg] != 0 {
+		t.Fatal("complete auto toolchain rescanned")
 	}
-
-	// Forcing jpegli without cjpegli makes the toolchain incomplete, so the
-	// watcher probes again.
-	p.state.Store(&runtimeState{cfg: Config{ToolsDir: dir, JXLEncoder: JXLEncoderAuto, JpegEncoder: JpegEncoderJPEGLI}, tc: tc})
+	p.applySettings(monplug.Settings{"jpeg_encoder": "jpegli", "quality": float64(85)})
+	if f.counts[jpeg] != 0 || p.tools().JPEGLI != "" || p.tools().CJXL != ref {
+		t.Fatal("settings changed toolchain or ran a probe")
+	}
 	p.maybeRescanTools()
-	if f.counts[refPath] != scans+1 {
-		t.Fatalf("forced jpegli scan count = %d, want %d", f.counts[refPath], scans+1)
-	}
-	scans = f.counts[refPath]
-
-	// Installing cjpegli completes the forced-jpegli toolchain.
-	cjpegliPath := candidate(dir, "cjpegli.exe")
-	f.add(t, cjpegliPath, bannerJPEGLI)
-	p.maybeRescanTools()
-	tc = p.tools()
-	if !tc.HasJPEGLI() || tc.JPEGLI != cjpegliPath {
-		t.Fatalf("tools() after installing cjpegli = %+v, want JPEGLI %q", tc, cjpegliPath)
-	}
-	if scans := f.counts[cjpegliPath]; scans != 1 {
-		t.Fatalf("cjpegli was probed %d times, want once", scans)
-	}
-	scans = f.counts[refPath]
-	p.maybeRescanTools()
-	if f.counts[refPath] != scans {
-		t.Fatalf("complete forced-jpegli toolchain scanned %d times, want %d", f.counts[refPath], scans)
-	}
-
-	// A settings save scans synchronously and stores config and tools together.
-	p.applySettings(monplug.Settings{"tools_dir": dir})
-	if f.counts[refPath] != scans+1 {
-		t.Fatalf("applySettings scanned %d times, want %d", f.counts[refPath], scans+1)
-	}
-	if p.config().ToolsDir != dir || !p.tools().HasJXLFor(JXLEncoderAuto) {
-		t.Fatalf("applySettings left config %+v and tools %+v", p.config(), p.tools())
+	if p.tools().JPEGLI != jpeg || f.counts[jpeg] != 1 || f.counts[ref] != 2 || p.config().Quality != 85 {
+		t.Errorf("forced jpegli: %+v, probes %v", p.tools(), f.counts)
 	}
 }
 
@@ -511,16 +456,14 @@ func TestToolsIncomplete(t *testing.T) {
 	}
 }
 
-// localTools returns the JPEG XL toolchain of the folder that
-// MONBOORU_CONVERTER_TOOLS points to, or skips the test. External-tool tests
-// only run against such a prepared folder, never against whatever a machine
-// happens to have installed.
+// localTools requires an explicit opt-in before running external encoders.
+// Discovery uses the same fallback locations as the plugin.
 func localTools(t *testing.T) Toolchain {
 	t.Helper()
 	if strings.TrimSpace(os.Getenv("MONBOORU_CONVERTER_TOOLS")) == "" {
 		t.Skip("MONBOORU_CONVERTER_TOOLS does not point to a tools folder")
 	}
-	tools := DiscoverTools("")
+	tools := DiscoverTools()
 	path, _ := tools.JXLEncoderPath(JXLEncoderAuto)
 	if path == "" || tools.DJXL == "" {
 		t.Skip("the folder of MONBOORU_CONVERTER_TOOLS has no JPEG XL encoder or no djxl")
@@ -547,9 +490,9 @@ func TestToolsDiscoverPreparedFolder(t *testing.T) {
 		if c.path == "" {
 			continue
 		}
-		out, err := RunTool(context.Background(), c.path, c.arg)
-		if err != nil && len(out) == 0 {
-			t.Errorf("%s at %s did not answer %s: %v", c.name, c.path, c.arg, err)
+		out, ok := runProcess(c.path, c.arg)
+		if !ok {
+			t.Errorf("%s at %s did not answer %s", c.name, c.path, c.arg)
 			continue
 		}
 		if !strings.Contains(strings.ToLower(string(out)), strings.ToLower(c.want)) {
@@ -579,21 +522,20 @@ func TestDiscoverToolsJPEGLI(t *testing.T) {
 		path := candidate(pluginDir, "cjpegli.exe")
 		f.add(t, path, bannerJPEGLI)
 
-		tc := DiscoverTools("")
+		tc := DiscoverTools()
 		if tc.JPEGLI != path || !tc.HasJPEGLI() {
 			t.Fatalf("JPEGLI = %q, want %q", tc.JPEGLI, path)
 		}
 		f.probedOnce(t)
 	})
 
-	t.Run("jpegli subfolder of tools_dir", func(t *testing.T) {
-		pluginDir := t.TempDir()
-		f := installFakeTools(t, pluginDir)
+	t.Run("jpegli subfolder of plugin folder", func(t *testing.T) {
 		dir := t.TempDir()
+		f := installFakeTools(t, dir)
 		path := candidate(filepath.Join(dir, "jpegli"), "cjpegli.exe")
 		f.add(t, path, bannerJPEGLI)
 
-		tc := DiscoverTools(dir)
+		tc := DiscoverTools()
 		if tc.JPEGLI != path {
 			t.Fatalf("JPEGLI = %q, want %q", tc.JPEGLI, path)
 		}
@@ -601,39 +543,36 @@ func TestDiscoverToolsJPEGLI(t *testing.T) {
 	})
 
 	t.Run("libjxl cjpegli is rejected", func(t *testing.T) {
-		pluginDir := t.TempDir()
-		f := installFakeTools(t, pluginDir)
 		dir := t.TempDir()
+		f := installFakeTools(t, dir)
 		f.add(t, candidate(dir, "cjpegli.exe"), bannerLibJXLCJPEGLI)
 
-		if tc := DiscoverTools(dir); tc.JPEGLI != "" {
+		if tc := DiscoverTools(); tc.JPEGLI != "" {
 			t.Fatalf("JPEGLI = %q, want empty: libjxl cjpegli encodes JPEG XL, not JPEG", tc.JPEGLI)
 		}
 	})
 
 	t.Run("rejected libjxl cjpegli falls through to jpegli subfolder", func(t *testing.T) {
-		pluginDir := t.TempDir()
-		f := installFakeTools(t, pluginDir)
 		dir := t.TempDir()
+		f := installFakeTools(t, dir)
 		f.add(t, candidate(dir, "cjpegli.exe"), bannerLibJXLCJPEGLI)
 		want := candidate(filepath.Join(dir, "jpegli"), "cjpegli.exe")
 		f.add(t, want, bannerJPEGLI)
 
-		if tc := DiscoverTools(dir); tc.JPEGLI != want {
+		if tc := DiscoverTools(); tc.JPEGLI != want {
 			t.Fatalf("JPEGLI = %q, want %q", tc.JPEGLI, want)
 		}
 	})
 
 	t.Run("bare cjpegli preferred when both match", func(t *testing.T) {
-		pluginDir := t.TempDir()
-		f := installFakeTools(t, pluginDir)
 		dir := t.TempDir()
+		f := installFakeTools(t, dir)
 		f.add(t, candidate(dir, "cjpegli.exe"), bannerJPEGLI)
 		sub := candidate(filepath.Join(dir, "jpegli"), "cjpegli.exe")
 		f.add(t, sub, bannerJPEGLI)
 
 		// Candidates are tried in order: the bare cjpegli.exe wins.
-		if tc := DiscoverTools(dir); tc.JPEGLI != candidate(dir, "cjpegli.exe") {
+		if tc := DiscoverTools(); tc.JPEGLI != candidate(dir, "cjpegli.exe") {
 			t.Fatalf("JPEGLI = %q, want the bare cjpegli.exe", tc.JPEGLI)
 		}
 	})
@@ -787,69 +726,9 @@ func TestEncoderArgs(t *testing.T) {
 			[]string{"--lossless", "-y", "444", "in.png", "out.avif"},
 		},
 		{
-			"reference cjxl with extra arguments",
-			jxlArgs(JXLEncoderLibJXL, "in.png", "out.jxl", 90, "", "", "", "--effort", "9", "--progressive"),
-			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--container=1", "--compress_boxes=0", "--quiet", "--effort", "9", "--progressive"},
-		},
-		{
-			"jixel-cli with extra arguments",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--effort", "9"),
-			[]string{"in.png", "out.jxl", "-q", "90", "--quiet", "--effort", "9"},
-		},
-		{
-			"jixel-cli extra short effort overrides default",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "-e", "8"),
-			[]string{"in.png", "out.jxl", "-q", "90", "--quiet", "-e", "8"},
-		},
-		{
-			"jixel-cli extra equals effort overrides default",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--effort=8"),
-			[]string{"in.png", "out.jxl", "-q", "90", "--quiet", "--effort=8"},
-		},
-		{
-			"jixel-cli extra attached effort overrides default",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "-e8"),
-			[]string{"in.png", "out.jxl", "-q", "90", "--quiet", "-e8"},
-		},
-		{
-			"jixel-cli extra quality overrides default",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--quality", "80"),
-			[]string{"in.png", "out.jxl", "-e", "7", "--quiet", "--quality", "80"},
-		},
-		{
-			"jixel-cli extra quiet overrides default",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", "", "--quiet"),
-			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet"},
-		},
-		{
-			"jixel-cli extra exif overrides embedded exif",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "exif.bin", "", "", "--exif", "custom.bin"),
-			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet", "--exif", "custom.bin"},
-		},
-		{
-			"reference cjxl lossless JPEG with extra arguments",
-			jxlLosslessJPEGArgs(JXLEncoderLibJXL, "in.jpg", "out.jxl", "--effort", "9"),
-			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet", "--effort", "9"},
-		},
-		{
-			"jixel-cli lossless JPEG with extra arguments",
-			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl", "--effort", "9"),
-			[]string{"in.jpg", "out.jxl", "-j", "1", "--quiet", "--effort", "9"},
-		},
-		{
-			"jixel-cli lossless JPEG extra lossless_jpeg overrides default",
-			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl", "-j", "0"),
-			[]string{"in.jpg", "out.jxl", "-e", "7", "--quiet", "-j", "0"},
-		},
-		{
-			"jixel-cli lossless JPEG extra quiet overrides default",
-			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl", "--quiet"),
-			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--quiet"},
-		},
-		{
-			"avifenc with extra arguments before paths",
-			avifArgs("in.png", "out.avif", 90, "", "", "", "--speed", "10"),
-			[]string{"-q", "90", "-y", "444", "--speed", "10", "in.png", "out.avif"},
+			"jixel-cli with XMP only",
+			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 80, "", "xmp.bin", ""),
+			[]string{"in.png", "out.jxl", "-q", "80", "-e", "7", "--quiet", "--xmp", "xmp.bin"},
 		},
 	}
 	for _, tc := range cases {
@@ -861,116 +740,36 @@ func TestEncoderArgs(t *testing.T) {
 	}
 }
 
-// TestExternalExtraArgsAreForwarded proves each encoder's configured extra
-// arguments reach that encoder by comparing a normal encode with one given an
-// unknown flag. It needs MONBOORU_CONVERTER_TOOLS to point at the prepared
-// tools folder.
-func TestExternalExtraArgsAreForwarded(t *testing.T) {
+func TestExternalAVIFRoundTrip(t *testing.T) {
 	tools := localTools(t)
-	ctx := context.Background()
+	if !tools.HasAVIF() {
+		t.Skip("prepared folder lacks AVIF tools")
+	}
+	c := &Converter{Tools: tools, TempDir: t.TempDir()}
+	icc, err := os.ReadFile(filepath.Join("tests", "unit", "testdata", "srgb.icc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := &Metadata{EXIF: SetEXIFUserComment(nil, "AVIF test"), ICC: icc, XMP: []byte("<xmpmeta>test</xmpmeta>")}
 	img := metaTestImage()
-	badArgs := "--monbooru-not-a-real-flag"
-
-	check := func(name string, setBadArgs func(*Converter), encode func(*Converter) error) {
-		t.Run(name, func(t *testing.T) {
-			ok := &Converter{Tools: tools, TempDir: t.TempDir()}
-			if err := encode(ok); err != nil {
-				t.Fatalf("encode without extra args: %v", err)
-			}
-			bad := &Converter{Tools: tools, TempDir: t.TempDir()}
-			setBadArgs(bad)
-			if err := encode(bad); err == nil {
-				t.Fatalf("encode with unknown extra argument %q succeeded", badArgs)
-			}
-		})
+	out, err := c.encodeExternal(context.Background(), FormatAVIF, img, 90, meta)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	if tools.CJXL != "" {
-		check("cjxl",
-			func(c *Converter) { c.CJXLArgs = badArgs },
-			func(c *Converter) error {
-				c.JXLEncoder = JXLEncoderLibJXL
-				_, err := c.encodeExternal(ctx, FormatJXL, img, 90, &Metadata{})
-				return err
-			})
+	if avifAnimated(out) {
+		t.Fatal("encoded still detected as animation")
 	}
-	if tools.Jixel != "" {
-		check("jixel-cli",
-			func(c *Converter) { c.JixelArgs = badArgs },
-			func(c *Converter) error {
-				c.JXLEncoder = JXLEncoderJixel
-				_, err := c.encodeExternal(ctx, FormatJXL, img, 90, &Metadata{})
-				return err
-			})
+	back := ReadAVIFMetadata(out)
+	if !bytes.Equal(back.EXIF, meta.EXIF) || !bytes.Equal(back.XMP, meta.XMP) || !bytes.Equal(back.ICC, icc) {
+		t.Fatal("AVIF metadata changed")
 	}
-	if tools.AVIFEnc != "" {
-		check("avifenc",
-			func(c *Converter) { c.AVIFEncArgs = badArgs },
-			func(c *Converter) error {
-				_, err := c.encodeExternal(ctx, FormatAVIF, img, 90, &Metadata{})
-				return err
-			})
+	decoded, _, err := c.decodeExternal(context.Background(), FormatAVIF, out)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if tools.JPEGLI != "" {
-		check("cjpegli",
-			func(c *Converter) { c.JPEGLIArgs = badArgs },
-			func(c *Converter) error {
-				_, err := c.encodeJPEGli(ctx, img, 90)
-				return err
-			})
+	if decoded.Bounds() != img.Bounds() {
+		t.Fatal("AVIF dimensions changed")
 	}
-}
-
-// TestExternalJixelExtraEffortReplacesDefault drives the real jixel-cli through
-// both encoder argument builders with the extra-argument form suggested by the
-// plugin hint. jixel-cli rejects a second -e/--effort, so the plugin's default
-// effort must be omitted when the user supplies one. It needs
-// MONBOORU_CONVERTER_TOOLS to point at a prepared tools folder.
-func TestExternalJixelExtraEffortReplacesDefault(t *testing.T) {
-	tools := localTools(t)
-	if tools.Jixel == "" {
-		t.Skip("the folder of MONBOORU_CONVERTER_TOOLS has no jixel-cli")
-	}
-	ctx := context.Background()
-	img := metaTestImage()
-
-	for _, extra := range []string{"--effort 9", "-e 9", "--effort=9"} {
-		t.Run("normal "+extra, func(t *testing.T) {
-			c := &Converter{
-				Tools:      tools,
-				TempDir:    t.TempDir(),
-				JXLEncoder: JXLEncoderJixel,
-				JixelArgs:  extra,
-			}
-			out, err := c.encodeExternal(ctx, FormatJXL, img, 90, &Metadata{})
-			if err != nil {
-				t.Fatalf("encodeExternal with jixel_extra_args %q: %v", extra, err)
-			}
-			if got, ok := DetectFormat(out); !ok || got != FormatJXL {
-				t.Fatalf("DetectFormat = %q, %v, want jxl", got, ok)
-			}
-		})
-	}
-
-	t.Run("lossless JPEG", func(t *testing.T) {
-		rawJPEG, err := EncodePixels(FormatJPEG, img, 85)
-		if err != nil {
-			t.Fatalf("EncodePixels JPEG: %v", err)
-		}
-		c := &Converter{
-			Tools:      tools,
-			TempDir:    t.TempDir(),
-			JXLEncoder: JXLEncoderJixel,
-			JixelArgs:  "--effort 9",
-		}
-		jxl, err := c.transcodeJPEGToJXL(ctx, rawJPEG)
-		if err != nil {
-			t.Fatalf("transcodeJPEGToJXL with jixel_extra_args: %v", err)
-		}
-		if !jxlHasJPEGReconstruction(jxl) {
-			t.Fatal("transcoded JXL has no JPEG reconstruction data")
-		}
-	})
 }
 
 // TestExternalLosslessJPEGTranscode exercises the lossless JPEG <-> JXL
@@ -1119,5 +918,133 @@ func TestExternalJXLEncodeRoundTrip(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDiscoveryRefreshesPATHAndForgetsRemovedTools(t *testing.T) {
+	f := installFakeTools(t, t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	p := newToolProber()
+	if tc := p.discover(); tc.DJXL != "" {
+		t.Fatal("unexpected PATH match")
+	}
+	path := candidate(dir, "djxl.exe")
+	f.add(t, path, bannerReference)
+	for range 2 {
+		if tc := p.discover(); tc.DJXL != path {
+			t.Fatalf("PATH install: %+v", tc)
+		}
+	}
+	f.probedOnce(t)
+	// Rename back to restore the exact fingerprint.
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if tc := p.discover(); tc.DJXL != "" {
+		t.Fatal("removed tool still available")
+	}
+	if err := os.Rename(path+".old", path); err != nil {
+		t.Fatal(err)
+	}
+	if tc := p.discover(); tc.DJXL != path || f.counts[path] != 2 {
+		t.Fatalf("reinstall: %+v, probes %v", tc, f.counts)
+	}
+}
+
+func TestDiscoveryRetriesTransientFailureOncePerScan(t *testing.T) {
+	dir := t.TempDir()
+	f := installFakeTools(t, dir)
+	path := candidate(dir, "cjxl.exe")
+	f.add(t, path, bannerReference)
+	probe := runBinary
+	runBinary = func(path, arg string) ([]byte, bool) {
+		out, ok := probe(path, arg)
+		if f.counts[path] == 1 {
+			return nil, false
+		}
+		return out, ok
+	}
+	p := newToolProber()
+	if tc := p.discover(); tc.CJXL != "" || f.counts[path] != 1 {
+		t.Fatalf("failed launch: %+v, probes %v", tc, f.counts)
+	}
+	for range 2 {
+		if tc := p.discover(); tc.CJXL != path || f.counts[path] != 2 {
+			t.Fatalf("retry: %+v, probes %v", tc, f.counts)
+		}
+	}
+}
+
+func TestSettingsDuringRescan(t *testing.T) {
+	dir := t.TempDir()
+	f := installFakeTools(t, dir)
+	path := candidate(dir, "avifdec.exe")
+	f.add(t, path, bannerAVIF)
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	probe := runBinary
+	runBinary = func(path, arg string) ([]byte, bool) {
+		close(started)
+		<-release
+		return probe(path, arg)
+	}
+	p := &plugin{}
+	p.state.Store(&runtimeState{cfg: defaultConfig()})
+	go func() { defer close(done); p.maybeRescanTools() }()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("rescan skipped new tool")
+	}
+	saved := make(chan struct{})
+	go func() { defer close(saved); p.applySettings(monplug.Settings{"quality": float64(71)}) }()
+	select {
+	case <-saved:
+	case <-time.After(3 * time.Second):
+		t.Error("save blocked behind probe")
+	}
+	close(release)
+	<-done
+	<-saved
+	if p.config().Quality != 71 || p.tools().AVIFDec != path {
+		t.Fatalf("lost update: %+v", p.state.Load())
+	}
+}
+
+func TestStartupProbesOnceAndSharesResultsWithWatcher(t *testing.T) {
+	dir := t.TempDir()
+	f := installFakeTools(t, dir)
+	path := candidate(dir, "djxl.exe")
+	f.add(t, path, bannerReference)
+	// Run cancels the SDK watcher on return. An invalid address prevents
+	// registration or contact with any host in this test.
+	t.Setenv("MONPLUG_ADDR", "invalid-address")
+	p := newPlugin()
+	defer p.Run()
+	if p.tools().DJXL != path || f.counts[path] != 1 {
+		t.Fatalf("startup: %+v, probes %v", p.tools(), f.counts)
+	}
+	p.applySettings(monplug.Settings{"quality": float64(70)})
+	p.maybeRescanTools()
+	f.probedOnce(t)
+}
+
+func TestExternalJPEGliEncode(t *testing.T) {
+	tools := localTools(t)
+	if !tools.HasJPEGLI() {
+		t.Skip("prepared folder lacks jpegli-redux cjpegli")
+	}
+	c := &Converter{Tools: tools, TempDir: t.TempDir(), JPEGEncoder: JpegEncoderJPEGLI}
+	img := jpegliTestImage()
+	data, _, err := c.encodeJPEG(context.Background(), img, 90, &Metadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodePixels(FormatJPEG, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Bounds() != img.Bounds() {
+		t.Fatal("jpegli changed dimensions")
 	}
 }
