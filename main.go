@@ -35,6 +35,7 @@ type runtimeState struct {
 
 type plugin struct {
 	*monplug.Plugin
+	options EncoderOptions
 	state   atomic.Pointer[runtimeState]
 	toolsMu sync.Mutex
 	prober  *toolProber
@@ -49,7 +50,7 @@ func main() {
 
 func newPlugin() *plugin {
 	base := monplug.New()
-	p := &plugin{Plugin: base, prober: newToolProber()}
+	p := &plugin{Plugin: base, options: loadEncoderOptions(), prober: newToolProber()}
 	p.state.Store(&runtimeState{cfg: defaultConfig(), tc: p.prober.discover()})
 
 	base.OnSettings = p.applySettings
@@ -103,13 +104,16 @@ func toolsIncomplete(tc Toolchain, enc JXLEncoder, jpegEnc JpegEncoder) bool {
 	return jpegEnc == JpegEncoderJPEGLI && !tc.HasJPEGLI()
 }
 
-func (p *plugin) converter() *Converter {
+// Capture settings and discovered tools together once per submission.
+func (p *plugin) converter() (*Converter, Config) {
 	cfg := defaultConfig()
 	var tc Toolchain
 	if st := p.state.Load(); st != nil {
 		cfg, tc = st.cfg, st.tc
 	}
 	return &Converter{
+		Options:             p.options,
+		Tuning:              cfg.Tuning,
 		P:                   p.Plugin,
 		Tools:               tc,
 		JXLEncoder:          cfg.JXLEncoder,
@@ -117,7 +121,7 @@ func (p *plugin) converter() *Converter {
 		MaxMegapixels:       cfg.MaxMegapixels,
 		TempDir:             p.DataDir,
 		DisableLosslessJPEG: !cfg.LosslessJPEG,
-	}
+	}, cfg
 }
 
 // watchTools rescans an incomplete toolchain every toolsRescanInterval, so
@@ -165,7 +169,7 @@ func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click
 		if len(ids) == 0 {
 			return monplug.Reply{Warn: true, Message: "No images selected."}, nil
 		}
-		cfg := p.config()
+		c, cfg := p.converter()
 		reqs := make([]ConvertRequest, 0, len(ids))
 		for _, id := range ids {
 			reqs = append(reqs, ConvertRequest{
@@ -183,7 +187,7 @@ func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click
 		label := formatName(target)
 
 		if len(ids) == 1 {
-			info, err := p.converter().ImageInfo(ctx, click.Gallery, ids[0])
+			info, err := c.ImageInfo(ctx, click.Gallery, ids[0])
 			if err != nil {
 				return monplug.Reply{}, err
 			}
@@ -192,7 +196,7 @@ func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click
 				return reply, nil
 			}
 			if ShouldRunSync(info, reqs[0]) {
-				res, err := p.converter().Convert(ctx, reqs[0])
+				res, err := c.Convert(ctx, reqs[0])
 				if err != nil {
 					return monplug.Reply{}, err
 				}
@@ -204,7 +208,7 @@ func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click
 		if err != nil {
 			return monplug.Reply{}, err
 		}
-		p.Go(func(ctx context.Context) { p.runTask(ctx, task, click.Gallery, reqs) })
+		p.Go(func(ctx context.Context) { p.runTask(ctx, task, c, reqs) })
 		if len(ids) == 1 {
 			return monplug.Reply{Message: truncateRunes("Converting to "+label+"...", 200)}, nil
 		}
@@ -212,7 +216,7 @@ func (p *plugin) quickHandler(target Format) func(context.Context, monplug.Click
 	}
 }
 
-func (p *plugin) runTask(ctx context.Context, task *monplug.Task, gallery string, reqs []ConvertRequest) {
+func (p *plugin) runTask(ctx context.Context, task *monplug.Task, c *Converter, reqs []ConvertRequest) {
 	defer task.End()
 	if len(reqs) == 0 {
 		return
@@ -231,7 +235,7 @@ func (p *plugin) runTask(ctx context.Context, task *monplug.Task, gallery string
 			log.Printf("convert progress: %v", err)
 		}
 
-		res, err, stopped := p.convertTracked(ctx, task, i, msg, req)
+		res, err, stopped := c.convertTracked(ctx, task, i, msg, req)
 		if stopped {
 			cancelled = true
 			break
@@ -273,7 +277,7 @@ func (p *plugin) runTask(ctx context.Context, task *monplug.Task, gallery string
 // progressInterval and cancels the conversion when the user did. stopped
 // reports that the task was cancelled or ended, in which case err is not a
 // failure to count.
-func (p *plugin) convertTracked(ctx context.Context, task *monplug.Task, index int, msg string, req ConvertRequest) (res ConvertResult, err error, stopped bool) {
+func (c *Converter) convertTracked(ctx context.Context, task *monplug.Task, index int, msg string, req ConvertRequest) (res ConvertResult, err error, stopped bool) {
 	imgCtx, cancel := context.WithTimeout(ctx, conversionTimeout)
 	defer cancel()
 
@@ -307,7 +311,7 @@ func (p *plugin) convertTracked(ctx context.Context, task *monplug.Task, index i
 		}
 	}()
 
-	res, err = p.converter().Convert(imgCtx, req)
+	res, err = c.Convert(imgCtx, req)
 
 	// Task.Progress is not documented as safe for concurrent use: the poller
 	// is gone before the caller makes its next Progress call.

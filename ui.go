@@ -85,10 +85,10 @@ func (p *plugin) convertPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back := safeBack(r, r.FormValue("back"))
-	cfg := p.config()
+	c, cfg := p.converter()
 	view := newConvertPageView(id, back, cfg)
 
-	info, err := p.converter().ImageInfo(r.Context(), gallery, id)
+	info, err := c.ImageInfo(r.Context(), gallery, id)
 	if err != nil {
 		view.Error = "Could not read this image: " + err.Error()
 		renderConvertPage(w, view)
@@ -97,7 +97,7 @@ func (p *plugin) convertPage(w http.ResponseWriter, r *http.Request) {
 	view.HasInfo = true
 	view.Current = formatLabelFromFileType(info.FileType) + " · " + dimsLabel(info.Width, info.Height) + " · " + humanBytes(info.FileSize)
 	view.Prompts = sourceTypeLabel(info.SourceType)
-	view.Encoders = toolsSummary(p.tools(), cfg.JXLEncoder, cfg.JpegEncoder)
+	view.Encoders = toolsSummary(c.Tools, cfg.JXLEncoder, cfg.JpegEncoder)
 	view.SrcWidth, view.SrcHeight = info.Width, info.Height
 
 	if r.Method != http.MethodPost {
@@ -116,7 +116,7 @@ func (p *plugin) convertPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	applyFormToView(&view, form)
-	reply, err := p.convertImage(r.Context(), gallery, id, info, form)
+	reply, err := p.convertImage(r.Context(), c, cfg, gallery, id, info, form)
 	if err != nil {
 		view.Error = err.Error()
 		renderConvertPage(w, view)
@@ -180,8 +180,7 @@ func applyFormToView(v *convertPageView, form monplug.Settings) {
 
 // convertImage runs the one-image conversion shared by the popup form and the
 // old relay form: preflight, then a synchronous conversion or a background task.
-func (p *plugin) convertImage(ctx context.Context, gallery string, id int64, info ImageInfo, form monplug.Settings) (monplug.Reply, error) {
-	cfg := p.config()
+func (p *plugin) convertImage(ctx context.Context, c *Converter, cfg Config, gallery string, id int64, info ImageInfo, form monplug.Settings) (monplug.Reply, error) {
 	req, err := ParseForm(form, cfg)
 	if err != nil {
 		return monplug.Reply{Warn: true, Message: truncateRunes(err.Error(), 200)}, nil
@@ -194,7 +193,7 @@ func (p *plugin) convertImage(ctx context.Context, gallery string, id int64, inf
 		return reply, nil
 	}
 	if ShouldRunSync(info, req) {
-		res, err := p.converter().Convert(ctx, req)
+		res, err := c.Convert(ctx, req)
 		if err != nil {
 			return monplug.Reply{}, err
 		}
@@ -206,7 +205,7 @@ func (p *plugin) convertImage(ctx context.Context, gallery string, id int64, inf
 	if err != nil {
 		return monplug.Reply{}, err
 	}
-	p.Go(func(ctx context.Context) { p.runTask(ctx, task, gallery, []ConvertRequest{req}) })
+	p.Go(func(ctx context.Context) { p.runTask(ctx, task, c, []ConvertRequest{req}) })
 	return monplug.Reply{Message: truncateRunes("Converting to "+label+"...", 200)}, nil
 }
 

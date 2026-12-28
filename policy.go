@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	monplug "github.com/monbooru/registry/sdk/go"
 )
 
 const (
+	defaultJXLEffort     = 7
 	defaultMaxMegapixels = 100    // Config.MaxMegapixels unless the setting says otherwise
 	maxMegapixelsSetting = 100000 // the largest max_megapixels value that is honoured (manifest max)
 )
@@ -17,6 +19,7 @@ const (
 // defaultConfig is the plugin's configuration before monbooru sends settings.
 func defaultConfig() Config {
 	return Config{
+		Tuning:        EncoderTuning{CJXLEffort: defaultJXLEffort, JixelEffort: defaultJXLEffort},
 		DefaultFormat: FormatWebP,
 		Quality:       90,
 		SkipSame:      true,
@@ -32,6 +35,11 @@ func defaultConfig() Config {
 // outside its allowed range.
 func ConfigFromSettings(s monplug.Settings) Config {
 	cfg := defaultConfig()
+	cfg.Tuning.CJXLEffort = settingEffort(s, "cjxl_effort")
+	cfg.Tuning.JixelEffort = settingEffort(s, "jixel_effort")
+	cfg.Tuning.AVIFSpeed = settingChoice(s, "avif_speed", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10")
+	cfg.Tuning.JPEGliChromaSubsampling = settingChoice(s, "jpegli_chroma_subsampling", "444", "440", "422", "420")
+	cfg.Tuning.JPEGliProgressiveLevel = settingChoice(s, "jpegli_progressive_level", "0", "1", "2")
 	cfg.JXLEncoder = ParseJXLEncoder(s.Text("jxl_encoder"))
 	cfg.JpegEncoder = ParseJpegEncoder(s.Text("jpeg_encoder"))
 	if f, ok := ParseFormat(s.Text("format")); ok {
@@ -54,6 +62,22 @@ func ConfigFromSettings(s monplug.Settings) Config {
 	}
 	cfg.AllowRecipeLoss = s.Bool("allow_recipe_loss")
 	return cfg
+}
+
+func settingEffort(s monplug.Settings, key string) int {
+	if n, ok := settingInt(s, key); ok && n >= 1 && n <= 10 {
+		return n
+	}
+	return defaultJXLEffort
+}
+
+// Only explicit, exact choices become command arguments. Auto omits the flag.
+func settingChoice(s monplug.Settings, key string, choices ...string) string {
+	v, _ := s[key].(string)
+	if slices.Contains(choices, v) {
+		return v
+	}
+	return ""
 }
 
 // settingInt reads a whole-number setting; ok is false when the value is

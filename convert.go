@@ -24,6 +24,8 @@ const (
 
 // Converter runs conversions against one Monbooru plugin instance.
 type Converter struct {
+	Options             EncoderOptions
+	Tuning              EncoderTuning
 	P                   *monplug.Plugin
 	Tools               Toolchain
 	JXLEncoder          JXLEncoder
@@ -453,9 +455,9 @@ func (c *Converter) encodeExternal(ctx context.Context, target Format, img image
 
 	var args []string
 	if target == FormatJXL {
-		args = jxlArgs(jxlKind, inPath, outPath, quality, exifPath, xmpPath, iccPath)
+		args = c.jxlArgs(jxlKind, inPath, outPath, quality, exifPath, xmpPath, iccPath)
 	} else {
-		args = avifArgs(inPath, outPath, quality, exifPath, xmpPath, iccPath)
+		args = c.avifArgs(inPath, outPath, quality, exifPath, xmpPath, iccPath)
 	}
 
 	if _, err := RunTool(ctx, exe, args...); err != nil {
@@ -491,7 +493,7 @@ func (c *Converter) transcodeJPEGToJXL(ctx context.Context, data []byte) ([]byte
 	if err := os.WriteFile(inPath, data, 0o600); err != nil {
 		return nil, err
 	}
-	if _, err := RunTool(ctx, path, jxlLosslessJPEGArgs(kind, inPath, outPath)...); err != nil {
+	if _, err := RunTool(ctx, path, c.jxlLosslessJPEGArgs(kind, inPath, outPath)...); err != nil {
 		return nil, err
 	}
 	out, err := os.ReadFile(outPath)
@@ -551,16 +553,34 @@ func (c *Converter) reconstructJPEGFromJXL(ctx context.Context, data []byte) ([]
 	return out, cfg.Width, cfg.Height, nil
 }
 
+// Both pixel encoding and JPEG transcoding use the resolved encoder kind.
+func (c *Converter) appendJXLTuning(args []string, kind JXLEncoder) []string {
+	effort, threads := c.Tuning.CJXLEffort, c.Options.CJXLThreads
+	if kind == JXLEncoderJixel {
+		effort, threads = c.Tuning.JixelEffort, c.Options.JixelThreads
+	}
+	if effort == 0 {
+		effort = defaultJXLEffort
+	}
+	args = append(args, "-e", strconv.Itoa(effort))
+	if threads != 0 {
+		args = append(args, "--num_threads="+strconv.Itoa(threads))
+	}
+	return args
+}
+
 // jxlLosslessJPEGArgs is the command line of the JPEG XL encoder kind for a
 // lossless JPEG transcode: quality is ignored (no -q) and the original JPEG
 // metadata is carried by the reconstruction data, so no metadata flags are
 // passed. Reference cjxl writes a container with uncompressed boxes; jixel-cli
 // writes a container on its own.
-func jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string) []string {
-	if kind == JXLEncoderJixel {
-		return []string{inPath, outPath, "-e", "7", "-j", "1", "--quiet"}
+func (c *Converter) jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string) []string {
+	args := c.appendJXLTuning([]string{inPath, outPath}, kind)
+	args = append(args, "-j", "1")
+	if kind != JXLEncoderJixel {
+		args = append(args, "--container=1", "--compress_boxes=0")
 	}
-	return []string{inPath, outPath, "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"}
+	return append(args, "--quiet")
 }
 
 // jxlArgs is the command line of the JPEG XL encoder kind for an image in
@@ -570,9 +590,10 @@ func jxlLosslessJPEGArgs(kind JXLEncoder, inPath, outPath string) []string {
 // force a container, and takes the payloads through its own flags
 // (--exif/--xmp/--icc-profile), which make it write one. An empty payload path
 // adds no argument.
-func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmpPath, iccPath string) []string {
+func (c *Converter) jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmpPath, iccPath string) []string {
+	args := c.appendJXLTuning([]string{inPath, outPath, "-q", strconv.Itoa(quality)}, kind)
 	if kind == JXLEncoderJixel {
-		args := []string{inPath, outPath, "-q", strconv.Itoa(quality), "-e", "7", "--quiet"}
+		args = append(args, "--quiet")
 		if exifPath != "" {
 			args = append(args, "--exif", exifPath)
 		}
@@ -584,7 +605,6 @@ func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmp
 		}
 		return args
 	}
-	args := []string{inPath, outPath, "-q", strconv.Itoa(quality), "-e", "7"}
 	args = append(args, "--container=1", "--compress_boxes=0", "--quiet")
 	if exifPath != "" {
 		args = append(args, "-x", "exif="+exifPath)
@@ -600,7 +620,7 @@ func jxlArgs(kind JXLEncoder, inPath, outPath string, quality int, exifPath, xmp
 
 // avifArgs is the avifenc command line for an image in inPath: lossless at a
 // quality of 100, 4:4:4 always, then the EXIF/XMP/ICC payloads that exist.
-func avifArgs(inPath, outPath string, quality int, exifPath, xmpPath, iccPath string) []string {
+func (c *Converter) avifArgs(inPath, outPath string, quality int, exifPath, xmpPath, iccPath string) []string {
 	var args []string
 	if quality >= 100 {
 		args = append(args, "--lossless", "-y", "444")
@@ -615,6 +635,12 @@ func avifArgs(inPath, outPath string, quality int, exifPath, xmpPath, iccPath st
 	}
 	if iccPath != "" {
 		args = append(args, "--icc", iccPath)
+	}
+	if speed := c.Tuning.AVIFSpeed; speed != "" {
+		args = append(args, "--speed", speed)
+	}
+	if n := c.Options.AVIFJobs; n != 0 {
+		args = append(args, "--jobs", strconv.Itoa(n))
 	}
 	return append(args, inPath, outPath)
 }

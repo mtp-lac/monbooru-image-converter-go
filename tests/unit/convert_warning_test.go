@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	monplug "github.com/monbooru/registry/sdk/go"
 )
@@ -113,7 +115,8 @@ func TestConvertNeverReportsDroppedExtraPNGTextChunks(t *testing.T) {
 func TestPopupConversionNeverReportsDroppedExtraPNGTextChunks(t *testing.T) {
 	p := newWarningTestPlugin(t, extraTextAndGRAYICCPNG(t))
 	form := monplug.Settings{"format": "webp", "quality": float64(80), "ratio": true}
-	reply, err := p.convertImage(context.Background(), "g", 1, warningTestInfo(), form)
+	c, cfg := p.converter()
+	reply, err := p.convertImage(context.Background(), c, cfg, "g", 1, warningTestInfo(), form)
 	if err != nil {
 		t.Fatalf("convertImage: %v", err)
 	}
@@ -146,4 +149,49 @@ func TestQuickConversionNeverReportsDroppedExtraPNGTextChunks(t *testing.T) {
 	}
 	assertNoDroppedExtraPNGWarning(t, "quick reply", reply.Message, nil)
 	assertKeptICCWarn(t, "quick reply", reply.Message, nil)
+}
+
+// A save at the first replacement must affect only the next submission.
+func TestBatchSettingsSnapshot(t *testing.T) {
+	p := &plugin{Plugin: monplug.New()}
+	t.Setenv("MONPLUG_ADDR", "invalid-address")
+	defer p.Run()
+	p.applySettings(monplug.Settings{"jpeg_encoder": "go"})
+	p.DataDir = t.TempDir()
+	files := (&fakeMonbooru{file: metaTestPNG(t)}).handler(t)
+	notices := make(chan string, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/tasks", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(map[string]int{"id": 1}) })
+	mux.HandleFunc("/api/v1/tasks/1", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("{}")) })
+	mux.HandleFunc("POST /api/v1/notices", func(w http.ResponseWriter, r *http.Request) {
+		var n struct{ Text string }
+		if err := json.NewDecoder(r.Body).Decode(&n); err != nil {
+			t.Error(err)
+		}
+		notices <- n.Text
+	})
+	mux.HandleFunc("GET /api/v1/images/{id}", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(warningTestInfo()) })
+	mux.HandleFunc("POST /api/v1/images/1/file", func(w http.ResponseWriter, r *http.Request) {
+		files.ServeHTTP(w, r)
+		p.applySettings(monplug.Settings{"jpeg_encoder": "jpegli", "jpegli_progressive_level": "0"})
+	})
+	mux.Handle("/", files)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	p.URL = srv.URL
+	submit := p.quickHandler(FormatJPEG)
+	if _, err := submit(t.Context(), monplug.Click{Gallery: "g", Scope: monplug.Scope{ImageIDs: []int64{1, 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-notices:
+		if msg != "converted 2, skipped 0, failed 0 to JPEG" {
+			t.Errorf("batch: %s", msg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("batch did not finish")
+	}
+	if _, err := submit(t.Context(), monplug.Click{Gallery: "g", Scope: monplug.Scope{ImageIDs: []int64{2}}}); err == nil || !strings.Contains(err.Error(), "needs cjpegli") {
+		t.Fatalf("next submission: %v", err)
+	}
 }

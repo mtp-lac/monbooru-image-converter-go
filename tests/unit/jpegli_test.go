@@ -24,19 +24,35 @@ func jpegliTestImage() image.Image {
 }
 
 func TestJPEGLIArgs(t *testing.T) {
-	got := jpegliArgs("in.png", "out.jpg", 82)
+	c := Converter{Tuning: EncoderTuning{CJXLEffort: 4, AVIFSpeed: "0"}}
+	for _, tc := range []struct {
+		chroma, level string
+		want          []string
+	}{
+		{"444", "0", []string{"in", "out", "-q", "1", "--yuv", "--quiet", "--chroma_subsampling", "444", "-p", "0"}},
+		{"440", "1", []string{"in", "out", "-q", "1", "--yuv", "--quiet", "--chroma_subsampling", "440", "-p", "1"}},
+		{"422", "2", []string{"in", "out", "-q", "1", "--yuv", "--quiet", "--chroma_subsampling", "422", "-p", "2"}},
+		{"420", "auto", []string{"in", "out", "-q", "1", "--yuv", "--quiet", "--chroma_subsampling", "420"}},
+		{"auto", "0", []string{"in", "out", "-q", "1", "--yuv", "--quiet", "-p", "0"}},
+	} {
+		tuned := Converter{Tuning: ConfigFromSettings(map[string]any{"jpegli_chroma_subsampling": tc.chroma, "jpegli_progressive_level": tc.level}).Tuning}
+		if got := tuned.jpegliArgs("in", "out", -1); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q, want %q", got, tc.want)
+		}
+	}
+	got := c.jpegliArgs("in.png", "out.jpg", 82)
 	want := []string{"in.png", "out.jpg", "-q", "82", "--yuv", "--quiet"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("jpegliArgs = %#v, want %#v", got, want)
 	}
-	if got := jpegliArgs("in.png", "out.jpg", 120); got[3] != "100" {
+	if got := c.jpegliArgs("in.png", "out.jpg", 120); got[3] != "100" {
 		t.Fatalf("clamped quality arg = %q, want 100", got[3])
 	}
 }
 
 func TestEncodeJPEGDefaultsToGo(t *testing.T) {
 	img := jpegliTestImage()
-	c := &Converter{TempDir: t.TempDir()}
+	c := &Converter{TempDir: t.TempDir(), Tuning: EncoderTuning{JPEGliChromaSubsampling: "444", JPEGliProgressiveLevel: "2"}}
 	got, warnings, err := c.encodeJPEG(context.Background(), img, 77, nil)
 	if err != nil {
 		t.Fatalf("encodeJPEG: %v", err)
@@ -154,5 +170,18 @@ func TestEncodeJPEGliWritesUnderTempDir(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("temporary directory was not cleaned up: %v", entries)
+	}
+}
+
+func TestForcedGoJPEGIgnoresTuning(t *testing.T) {
+	c := Converter{JPEGEncoder: JpegEncoderGo, Tools: Toolchain{JPEGLI: "unused"}, Tuning: EncoderTuning{JPEGliChromaSubsampling: "444", JPEGliProgressiveLevel: "2"}, Options: EncoderOptions{JPEGliAQMode: "1"}}
+	img := jpegliTestImage()
+	want, err := EncodeJPEG(img, 90)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, warnings, err := c.encodeJPEG(t.Context(), img, 90, nil)
+	if err != nil || len(warnings) != 0 || !bytes.Equal(got, want) {
+		t.Fatalf("Go JPEG changed with tuning: %v %v", err, warnings)
 	}
 }

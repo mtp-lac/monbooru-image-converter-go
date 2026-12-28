@@ -28,6 +28,11 @@ def save_settings(**kw):
         "set_skip_same": "1",
         "set_allow_recipe_loss": "1",
         "set_jxl_encoder": "auto",
+        "set_cjxl_effort": "7",
+        "set_jixel_effort": "7",
+        "set_avif_speed": "auto",
+        "set_jpegli_chroma_subsampling": "auto",
+        "set_jpegli_progressive_level": "auto",
         "set_jpeg_encoder": "auto",
         "set_lossless_jpeg": "1",
         "set_max_megapixels": "100",
@@ -60,7 +65,7 @@ def convert_form(iid, **fields):
     data = {"quality": "90", "width": "0", "height": "0", "ratio": "1",
             "allow_recipe_loss": "1"}
     data.update(fields)
-    back = urllib.parse.quote(f"http://127.0.0.1:8465/images/{iid}", safe="")
+    back = urllib.parse.quote(f"{d.BASE}/images/{iid}", safe="")
     _, _, body = d.req("POST", f"/plugins/image-converter-go/convert/default/{iid}?back={back}", data)
     text = htmlmod.unescape(body.decode())
     for cls, label in (("warn", ""), ("error", "error: ")):
@@ -71,7 +76,7 @@ def convert_form(iid, **fields):
 
 
 def convert_page(iid):
-    back = urllib.parse.quote(f"http://127.0.0.1:8465/images/{iid}", safe="")
+    back = urllib.parse.quote(f"{d.BASE}/images/{iid}", safe="")
     _, _, body = d.req("GET", f"/plugins/image-converter-go/convert/default/{iid}?back={back}")
     return htmlmod.unescape(body.decode())
 
@@ -137,6 +142,7 @@ def run_checks(iid, path):
     # The Go backend remains available and produces a decodable JPEG.
     save_settings(set_jpeg_encoder="go")
     flash = convert_form(iid, format="jpeg", width="64", quality="90")
+    assert flash == "converted", flash
     print("go q90:", flash[:180])
     info = d.wait_type(iid, "jpeg", timeout=90)
     go_data = open(os.path.join(GALLERY, "jpegli-e2e.jpg"), "rb").read()
@@ -150,6 +156,7 @@ def run_checks(iid, path):
         save_settings(set_jpeg_encoder="jpegli")
         for quality, expected_sampling in ((90, (1, 1)), (50, (2, 2)), (100, (1, 1))):
             flash = convert_form(iid, format="jpeg", width="64", quality=str(quality))
+            assert flash == "converted", flash
             print(f"jpegli q{quality}:", flash[:180])
             d.wait_type(iid, "jpeg", timeout=90)
             data = open(os.path.join(GALLERY, "jpegli-e2e.jpg"), "rb").read()
@@ -158,6 +165,16 @@ def run_checks(iid, path):
             assert components[0][1:] == expected_sampling, (quality, components)
             # YCbCr output uses component IDs 1/2/3, not RGB IDs R/G/B.
             assert [c[0] for c in components] == [1, 2, 3], components
+        for chroma, level, sampling in (("444", "0", (1, 1)), ("440", "1", (1, 2)),
+                                        ("422", "2", (2, 1)), ("420", "0", (2, 2))):
+            save_settings(set_jpeg_encoder="jpegli", set_jpegli_chroma_subsampling=chroma,
+                          set_jpegli_progressive_level=level)
+            flash = convert_form(iid, format="jpeg", width="64", quality="90")
+            assert flash == "converted", flash
+            sof, components = jpeg_components(Path(path).read_bytes())
+            print(f"jpegli {chroma} level {level} SOF {sof:#x} components {components}")
+            assert sof == (0xC0 if level == "0" else 0xC2), (level, sof)
+            assert components == [(1, *sampling), (2, 1, 1), (3, 1, 1)], components
     else:
         # A forced unavailable encoder reports a clear error and leaves the file intact.
         save_settings(set_jpeg_encoder="jpegli")

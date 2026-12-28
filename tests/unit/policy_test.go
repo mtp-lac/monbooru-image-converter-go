@@ -18,6 +18,7 @@ func TestDefaultConfig(t *testing.T) {
 		JXLEncoder:    JXLEncoderAuto,
 		JpegEncoder:   JpegEncoderAuto,
 		MaxMegapixels: 100,
+		Tuning:        EncoderTuning{CJXLEffort: 7, JixelEffort: 7},
 	}
 	if cfg := defaultConfig(); cfg != want {
 		t.Fatalf("defaultConfig() = %+v, want %+v", cfg, want)
@@ -776,7 +777,8 @@ func TestPluginConverterPassesJPEGEncoder(t *testing.T) {
 	for _, enc := range []JpegEncoder{JpegEncoderAuto, JpegEncoderJPEGLI, JpegEncoderGo} {
 		p := &plugin{Plugin: &monplug.Plugin{}}
 		p.state.Store(&runtimeState{cfg: Config{JpegEncoder: enc}})
-		if got := p.converter().JPEGEncoder; got != enc {
+		c, _ := p.converter()
+		if got := c.JPEGEncoder; got != enc {
 			t.Errorf("converter().JPEGEncoder = %q, want %q", got, enc)
 		}
 	}
@@ -794,5 +796,29 @@ func TestConfigIgnoresLegacyEncoderSettings(t *testing.T) {
 	want := ConfigFromSettings(monplug.Settings{"quality": float64(83)})
 	if got != want || got.Quality != 83 {
 		t.Fatalf("legacy settings changed configuration: %+v", got)
+	}
+}
+
+func TestEncoderTuningSettings(t *testing.T) {
+	defaults := EncoderTuning{CJXLEffort: 7, JixelEffort: 7}
+	for _, bad := range []any{nil, true, 0.0, -1.0, 11.0, 1.25, 1e30, " 1", "01", "1 ", "4:4:4", "--speed 3", "AUTO", ""} {
+		s := monplug.Settings{"cjxl_effort": bad, "jixel_effort": bad, "avif_speed": bad, "jpegli_chroma_subsampling": bad, "jpegli_progressive_level": bad}
+		if got := ConfigFromSettings(s).Tuning; got != defaults {
+			t.Errorf("%#v: %+v", bad, got)
+		}
+	}
+	for _, tc := range []struct {
+		s    monplug.Settings
+		want EncoderTuning
+	}{
+		{monplug.Settings{"cjxl_effort": 1.0, "jixel_effort": 10.0, "avif_speed": "0", "jpegli_chroma_subsampling": "440", "jpegli_progressive_level": "0", "cjxl_extra_args": "-e 4", "tools_dir": "ignored"}, EncoderTuning{1, 10, "0", "440", "0"}},
+		{monplug.Settings{"cjxl_effort": 10.0, "jixel_effort": 1.0, "avif_speed": "10", "jpegli_chroma_subsampling": "422", "jpegli_progressive_level": "2"}, EncoderTuning{10, 1, "10", "422", "2"}},
+		{monplug.Settings{"cjxl_effort": "2", "jixel_effort": 4.0, "avif_speed": 2.0, "jpegli_chroma_subsampling": "444", "jpegli_progressive_level": "3"}, EncoderTuning{7, 4, "", "444", ""}},
+		{monplug.Settings{"avif_speed": "11", "jpegli_chroma_subsampling": 420.0, "jpegli_progressive_level": "1"}, EncoderTuning{7, 7, "", "", "1"}},
+		{monplug.Settings{"avif_speed": "auto", "jpegli_chroma_subsampling": "auto", "jpegli_progressive_level": "auto"}, defaults},
+	} {
+		if got := ConfigFromSettings(tc.s).Tuning; got != tc.want {
+			t.Errorf("%v: %+v, want %+v", tc.s, got, tc.want)
+		}
 	}
 }

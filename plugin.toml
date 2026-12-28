@@ -1,5 +1,5 @@
 contract        = 2
-version         = "1.7.0"
+version         = "1.8.0"
 description     = "Converts images between PNG, JPEG, WebP, JPEG XL and AVIF while keeping tags and metadata, with lossless JPEG ↔ JXL transcoding and optional jpegli JPEG encoding."
 command         = "./image-converter-go"
 command_windows = "./image-converter-go.exe"
@@ -173,12 +173,49 @@ hint    = "auto prefers reference libjxl (cjxl) and falls back to jixel-cli. Dec
 default = "auto"
 choices = ["auto", "libjxl", "jixel"]
 
+[settings.cjxl_effort]
+type    = "int"
+label   = "Reference cjxl effort"
+hint    = "Higher effort can take longer for both pixels and lossless JPEG transcoding."
+default = 7
+min     = 1
+max     = 10
+
+[settings.jixel_effort]
+type    = "int"
+label   = "Jixel effort"
+hint    = "Higher effort can take longer for both pixels and lossless JPEG transcoding."
+default = 7
+min     = 1
+max     = 10
+
 [settings.jpeg_encoder]
 type    = "choice"
 label   = "JPEG encoder"
 hint    = "auto uses cjpegli (jpegli-redux) when found and falls back to the built-in Go encoder; jpegli requires cjpegli; go always uses the built-in encoder."
 default = "auto"
 choices = ["auto", "jpegli", "go"]
+
+[settings.jpegli_chroma_subsampling]
+type    = "choice"
+label   = "jpegli chroma subsampling"
+hint    = "Auto follows quality. 444 keeps full color detail and may take more time than 420."
+default = "auto"
+choices = ["auto", "444", "440", "422", "420"]
+
+[settings.jpegli_progressive_level]
+type    = "choice"
+label   = "jpegli progressive level"
+hint    = "0 writes sequential JPEG. Higher levels use more scans and can take longer."
+default = "auto"
+choices = ["auto", "0", "1", "2"]
+
+[settings.avif_speed]
+type    = "choice"
+label   = "AVIF speed"
+hint    = "Auto uses avifenc's default. 0 is slowest and 10 is fastest."
+default = "auto"
+choices = ["auto", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
 
 [settings.lossless_jpeg]
 type    = "bool"

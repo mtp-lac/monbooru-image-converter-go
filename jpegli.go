@@ -69,7 +69,7 @@ func (c *Converter) encodeJPEGli(ctx context.Context, img image.Image, quality i
 	if err := os.WriteFile(inPath, pngBytes, 0o600); err != nil {
 		return nil, err
 	}
-	if _, err := RunTool(ctx, c.Tools.JPEGLI, jpegliArgs(inPath, outPath, quality)...); err != nil {
+	if _, err := RunTool(ctx, c.Tools.JPEGLI, c.jpegliArgs(inPath, outPath, quality)...); err != nil {
 		return nil, err
 	}
 
@@ -86,6 +86,16 @@ func (c *Converter) encodeJPEGli(ctx context.Context, img image.Image, quality i
 	return out, nil
 }
 
-func jpegliArgs(inPath, outPath string, quality int) []string {
-	return []string{inPath, outPath, "-q", strconv.Itoa(clampQuality(quality)), "--yuv", "--quiet"}
+func (c *Converter) jpegliArgs(inPath, outPath string, quality int) []string {
+	args := []string{inPath, outPath, "-q", strconv.Itoa(clampQuality(quality)), "--yuv", "--quiet"}
+	if chroma := c.Tuning.JPEGliChromaSubsampling; chroma != "" {
+		args = append(args, "--chroma_subsampling", chroma)
+	}
+	if level := c.Tuning.JPEGliProgressiveLevel; level != "" {
+		args = append(args, "-p", level)
+	}
+	if mode := c.Options.JPEGliAQMode; mode != "" {
+		args = append(args, "--aq_mode", mode)
+	}
+	return args
 }

@@ -95,8 +95,18 @@ func (e JpegEncoder) Label() string {
 	}
 }
 
+// EncoderTuning holds validated web settings. Empty choices mean automatic,
+// distinct from an explicit "0". An unset effort uses defaultJXLEffort.
+type EncoderTuning struct {
+	CJXLEffort, JixelEffort int
+	AVIFSpeed               string
+	JPEGliChromaSubsampling string
+	JPEGliProgressiveLevel  string
+}
+
 // Config is the resolved plugin settings (see plugin.toml [settings]).
 type Config struct {
+	Tuning          EncoderTuning
 	DefaultFormat   Format
 	Quality         int
 	SkipSame        bool

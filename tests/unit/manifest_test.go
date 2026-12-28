@@ -2,9 +2,12 @@ package main
 
 import (
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 // The image gallery's viewer bar is where an image is viewed from the start
@@ -52,12 +55,72 @@ func TestManifestRetiresEncoderSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`(?m)^version\s*=\s*"1\.7\.0"\s*$`).Match(data) {
-		t.Error("expected plugin version 1.7.0")
-	}
 	for _, key := range []string{"tools_dir", "_extra_args"} {
 		if strings.Contains(string(data), key) {
 			t.Errorf("manifest contains %s", key)
+		}
+	}
+}
+
+func TestManifestRelease(t *testing.T) {
+	type setting struct {
+		Type     string
+		Default  any
+		Min, Max int
+		Choices  []string
+	}
+	var m struct {
+		Version  string
+		Contract int
+		Grants   []string
+		Slot     []struct{ ID string }
+		Settings map[string]setting
+	}
+	if _, err := toml.DecodeFile("plugin.toml", &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Version != "1.8.0" || m.Contract != 2 || !reflect.DeepEqual(m.Grants, []string{"read", "write"}) {
+		t.Errorf("version, contract or grants: %s %d %v", m.Version, m.Contract, m.Grants)
+	}
+	ids := []string{"convert", "status"}
+	for _, prefix := range []string{"to-", "viewer-", "batch-"} {
+		for _, suffix := range []string{"webp", "jpeg", "png", "jxl", "avif"} {
+			ids = append(ids, prefix+suffix)
+		}
+	}
+	seen := map[string]bool{}
+	for _, slot := range m.Slot {
+		seen[slot.ID] = true
+	}
+	if len(m.Slot) != len(ids) {
+		t.Errorf("got %d slots", len(m.Slot))
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			t.Errorf("missing slot %s", id)
+		}
+	}
+	want := map[string]setting{
+		"format":                    {"choice", "webp", 0, 0, []string{"webp", "jpeg", "png", "jxl", "avif"}},
+		"quality":                   {"int", int64(90), 1, 100, nil},
+		"skip_same":                 {Type: "bool", Default: true},
+		"lossless_jpeg":             {Type: "bool", Default: true},
+		"allow_recipe_loss":         {Type: "bool", Default: false},
+		"max_megapixels":            {"int", int64(100), 0, 100000, nil},
+		"jxl_encoder":               {"choice", "auto", 0, 0, []string{"auto", "libjxl", "jixel"}},
+		"jpeg_encoder":              {"choice", "auto", 0, 0, []string{"auto", "jpegli", "go"}},
+		"cjxl_effort":               {"int", int64(7), 1, 10, nil},
+		"jixel_effort":              {"int", int64(7), 1, 10, nil},
+		"avif_speed":                {"choice", "auto", 0, 0, []string{"auto", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}},
+		"jpegli_chroma_subsampling": {"choice", "auto", 0, 0, []string{"auto", "444", "440", "422", "420"}},
+		"jpegli_progressive_level":  {"choice", "auto", 0, 0, []string{"auto", "0", "1", "2"}},
+	}
+	if len(m.Settings) != len(want) {
+		t.Errorf("got %d settings, want 13", len(m.Settings))
+	}
+	for key, w := range want {
+		if got := m.Settings[key]; !reflect.DeepEqual(got, w) {
+			t.Errorf("%s = %+v, want %+v", key, got, w)
 		}
 	}
 }

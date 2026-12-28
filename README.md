@@ -57,11 +57,12 @@ You can validate the manifest at any time with:
 monbooru plugin check path/to/image-converter-go
 ```
 
-### Upgrading to 1.7.0
+### Upgrading to 1.8.0
 
-Deploy the new binary and `plugin.toml` together. If you used `tools_dir`, move the tools and their required libraries into the plugin folder or `bin/`, or add the tools to the Monbooru service's `PATH`. Restart Monbooru and check **Encoders** in the Convert popup.
-
-The plugin ignores saved `tools_dir`, `cjxl_extra_args`, `jixel_extra_args`, `avifenc_extra_args` and `cjpegli_extra_args` values. Encoders return to the [built-in defaults](#quality-behavior), including JPEG XL effort 7. No options are imported into a trusted file. Review your remaining settings and save them in Monbooru to write back just the supported values. The popup's **Arguments** row still describes stored prompts.
+1. Stop Monbooru and replace the plugin executable, `plugin.toml` and README together. Keep trusted tools and their libraries in place. If you already have a file named `encoder-options.toml` beside the executable, review it before starting.
+2. **From 1.7.0**, keep your eight saved settings. With no administrator file and the five new controls at their defaults, encoder arguments stay the same, including effort 7 for both JPEG XL encoders.
+3. **From 1.6.2**, move any tools previously selected with `tools_dir` into the plugin folder, its `bin/` subfolder or the service's `PATH`. The plugin ignores that key and `cjxl_extra_args`, `jixel_extra_args`, `avifenc_extra_args` and `cjpegli_extra_args`. It never imports old switches into the new controls or the administrator file. Reapply supported tuning manually.
+4. Start Monbooru, check **Encoders** in the Convert popup and review **Settings → Plugins**. Save the supported settings to clear any remaining obsolete entries. The popup's **Arguments** row still lists stored image prompts.
 
 ## Usage
 
@@ -80,16 +81,16 @@ Resizing uses Catmull-Rom filtering. Transparency is preserved for PNG, WebP, JP
 
 ### Quick and batch buttons
 
-One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` buttons appear on the image page, in the gallery viewer's bar, and in the multi-select bar. In the viewer they convert the image on screen. They use your configured default `quality`, `skip_same`, `allow_recipe_loss`, `jxl_encoder`, `jpeg_encoder`, and `lossless_jpeg` settings.
+One-click `→ WebP`, `→ JPEG`, `→ PNG`, `→ JPEG XL`, and `→ AVIF` buttons appear on the image page, in the gallery viewer's bar, and in the multi-select bar. In the viewer they convert the image on screen. They use your configured default `quality`, `skip_same`, `allow_recipe_loss`, `jxl_encoder`, `jpeg_encoder`, and `lossless_jpeg` settings, along with the global [encoder tuning](#settings).
 
 ### Quality behavior
 
 | Format | Quality `1–99` | Quality `100` |
 |---|---|---|
 | **JPEG (Go)** | Go `image/jpeg` (4:2:0 baseline) | Quality 100 (4:2:0 baseline) |
-| **JPEG (jpegli)** | `cjpegli -q Q --yuv --quiet`; progressive (`-p 2` default), with jpegli-redux's quality heuristic choosing 4:4:4 at high quality and 4:2:0 at lower quality (no explicit subsampling flag is passed) | `cjpegli -q 100 --yuv --quiet`; higher quality, progressive, 4:4:4, but **not lossless** |
+| **JPEG (jpegli)** | `cjpegli -q Q --yuv --quiet` with optional sampling and progressive settings | High quality, still lossy. Auto uses progressive 4:4:4 with jpegli-redux 0.2.0. |
 | **WebP** | Lossy (`libwebp` via `gen2brain/webp`) | Lossless (Exact RGB) |
-| **JPEG XL** | `cjxl -q Q -e 7` or `jixel-cli -q Q -e 7`; JPEG sources with no resize are losslessly transcoded by default (`-j 1`, quality ignored) | Mathematically lossless pixel encoding (`-q 100`); JPEG sources with no resize still use lossless transcoding unless `lossless_jpeg` is disabled |
+| **JPEG XL** | `cjxl -q Q -e N` or `jixel-cli -q Q -e N` (default `N = 7`). Eligible JPEGs use `-j 1` with no quality flag. | Lossless pixels with `-q 100`. Eligible JPEGs still use lossless transcoding by default. |
 | **AVIF** | `avifenc -q Q -y 444` | `avifenc --lossless -y 444` |
 | **PNG** | Ignored (always lossless) | Ignored (always lossless) |
 
@@ -103,7 +104,7 @@ With `lossless_jpeg` enabled (default), a JPEG source with no resize is lossless
 - **`jpegli`:** require `cjpegli`. A missing binary or a failed run is a conversion error, never a silent fallback. `cjpegli` availability is then required for the footer status to be green and keeps background tool rescans active until it is installed.
 - **`go`:** always use the built-in Go encoder (baseline 4:2:0), ignoring any `cjpegli` on disk.
 
-When `cjpegli` is used, the plugin flattens alpha onto white (same as Go), writes a PNG, and invokes `cjpegli in.png out.jpg -q Q --yuv --quiet`. `--yuv` forces YCbCr so quality 100 does not switch to an RGB JPEG, and `--chroma_subsampling` is deliberately not passed so jpegli-redux's own heuristic applies: 4:4:4 at high quality (`-q 81` and up) and 4:2:0 from `-q 80` down (in jpegli-redux's quality-to-distance mapping, 4:2:0 starts at distance ≥ 1.9, which `-q 80` reaches). Output is progressive by default (jpegli's `-p 2`), and `-q 100` is visually very high quality but **not lossless** (use PNG/WebP lossless or JPEG XL for lossless). There is no explicit subsampling setting.
+The plugin flattens transparency onto white and gives jpegli a PNG. It always passes `--yuv` to keep YCbCr at quality 100. With both JPEG choices on `auto`, jpegli-redux 0.2.0 uses progressive level 2 and chooses 4:4:4 at quality 81 and above or 4:2:0 at 80 and below. Explicit sampling overrides that heuristic. Use `444` for full color resolution, `440` for half vertical resolution, `422` for half horizontal resolution or `420` to halve both. These settings affect chroma only. Level `0` writes a sequential JPEG. Levels `1` and `2` use progressive scans. The plugin embeds metadata once after encoding.
 
 ## Prompt / Recipe-Loss Protection
 
@@ -132,13 +133,46 @@ Because prompts are carried in EXIF across formats, round-trips like `PNG → JX
 | `skip_same` | bool | `true` | Skip images already in the target format when no resize is requested. |
 | `allow_recipe_loss` | bool | `false` | Allow quick/batch buttons to convert even if Monbooru will stop reading stored SD/ComfyUI prompts. |
 | `jxl_encoder` | choice (`auto`, `libjxl`, `jixel`) | `auto` | `auto` prefers reference `cjxl` and falls back to `jixel-cli`; `libjxl` or `jixel` forces one. Decoding always uses `djxl`. |
+| `cjxl_effort` | int (1–10) | `7` | Reference cjxl only. Higher effort can take longer for both pixel encoding and lossless JPEG transcoding. |
+| `jixel_effort` | int (1–10) | `7` | Jixel only. Higher effort can take longer in both modes. |
 | `jpeg_encoder` | choice (`auto`, `jpegli`, `go`) | `auto` | `auto` uses jpegli-redux `cjpegli` when found and falls back to the built-in Go encoder; `jpegli` requires `cjpegli` (missing or failing is an error); `go` always uses the built-in encoder. Lossless JPEG ↔ JXL paths are unaffected. |
+| `jpegli_chroma_subsampling` | choice (`auto`, `444`, `440`, `422`, `420`) | `auto` | Set `--chroma_subsampling` for jpegli. Enter digits without colons. |
+| `jpegli_progressive_level` | choice (`auto`, `0`, `1`, `2`) | `auto` | Set jpegli `-p`. Zero is sequential. Higher levels use more scans and can take longer. |
+| `avif_speed` | choice (`auto` or `0` through `10`) | `auto` | Set avifenc `--speed` for both lossy and lossless output. Zero is slowest and 10 fastest. |
 | `lossless_jpeg` | bool | `true` | Losslessly transcode JPEG ↔ JPEG XL when no resize is requested. JPEG → JXL uses `-j 1` (quality ignored) and preserves the original JPEG and its metadata; JXL → JPEG restores the original JPEG byte-for-byte when `jbrd` reconstruction data is present. Resizing or non-transcodable JPEGs (e.g. CMYK) fall back to pixel re-encoding with a warning. Disable to always re-encode pixels at the selected quality. |
 | `max_megapixels` | int (`0–100000`) | `100` | Reject images whose source or output exceeds this megapixel limit (`0` disables it). |
 
+Save these settings in **Settings → Plugins**. The popup keeps its per-conversion quality field. The same global tuning applies to popup, image, viewer and selection actions. A submission uses one snapshot of the settings and discovered tools for the whole job. Saving settings affects the next submission, even while a batch is running.
+
+Higher JPEG XL effort spends more time looking for better compression. Higher AVIF speed favors faster encoding. Neither changes the selected quality or enables lossless mode. With automatic JPEG XL selection, the encoder actually used determines the effort. For example, set `cjxl_effort` to 5 and `jixel_effort` to 8 to use 5 when both are installed and 8 when only Jixel is available. JPEG reconstruction bypasses the JPEG pixel encoder entirely.
+
+Each invalid or missing tuning value falls back independently. Efforts must be whole numbers. Choices must match their strings exactly. For AVIF and jpegli, `auto` leaves the flag out so the installed encoder decides. The choice `0` is explicit. Encoder versions may differ in their defaults and supported options.
+
+### Optional administrator configuration
+
+An administrator can create `encoder-options.toml` beside the **running plugin executable**. The plugin never creates this file. Restrict write access to trusted administrators and keep a copy when replacing the plugin directory. All four fields are optional. For example, to limit parallel work and select jpegli adaptive quantization mode 1, use the following file.
+
+```toml
+[cjxl]
+num_threads = 2
+
+[jixel]
+num_threads = 2
+
+[avifenc]
+jobs = 2
+
+[cjpegli]
+aq_mode = 1
+```
+
+Use integer counts from 1 through 64 for `--num_threads=N` (both JPEG XL modes) and `--jobs N` (AVIF). Use 0, 1 or 2 for jpegli-redux `--aq_mode N`. Omitted fields add no flags. The file accepts only these exact names and integer values. Paths, argument arrays and web settings are unsupported.
+
+**Restart the plugin after creating, editing or removing the file.** It is read once at startup, independently of tool discovery. A missing file is silent. An unavailable executable directory, unreadable file, malformed TOML, duplicate or unknown key, wrong type or out-of-range value causes one warning without file contents. The plugin ignores the entire file and continues with the web settings and normal encoder defaults. **Any configured thread or job limits are then inactive.** Check the startup log if you depend on them. Saving web settings never reads this file or launches a tool.
+
 ## External Tool Discovery (JPEG XL, AVIF & jpegli)
 
-Monbooru settings are web-writable. They offer a fixed set of backends and numeric quality controls. They cannot supply executable paths or arbitrary command-line flags. Only administrators should have write access to the tool directories and binaries. A version or help banner identifies a tool but cannot establish that it is trustworthy.
+Monbooru settings are web-writable. They offer fixed backend choices and validated quality and tuning controls. They cannot supply executable paths or arbitrary command-line flags. Only administrators should have write access to the tool directories and binaries. A version or help banner identifies a tool but cannot establish that it is trustworthy.
 
 The plugin checks these locations in order for each tool.
 
@@ -157,7 +191,7 @@ Probes and conversions receive only `PATH`, `HOME`, `USERPROFILE`, `TMP`, `TEMP`
 
 If JXL or AVIF tools are missing, PNG/JPEG/WebP still work normally, and JPEG works with whichever encoder is selected — the footer status shows which toolchain is unavailable and warns when an explicitly forced `jpegli` encoder is missing. The Convert popup's **Encoders** line reports the active JPEG backend (`JPEG (jpegli) ready`, `JPEG (Go)`, or `JPEG (jpegli) missing`).
 
-For custom tuning, an administrator can install a trusted executable wrapper under the expected tool name. Forward the help or version probe unchanged and preserve the plugin's input, output, metadata and lossless reconstruction behavior. Review each option before use.
+For options outside the supported settings, an administrator can install a trusted executable wrapper under the expected tool name. Forward the help or version probe unchanged and preserve the plugin's input, output, metadata and lossless reconstruction behavior. Review each option before use.
 
 > **How encoders are identified:** Every candidate is probed with its help/version flag (`-V`, except `jxlinfo` and `cjpegli`, which use `-h`). Reference `libjxl` prints `cjxl v…` / `the JPEG XL Project`, while `jixel-cli` prints `jixel-cli …` (even if renamed to `cjxl.exe`). If both exist in the same folder, both are recorded and the `jxl_encoder` setting chooses which one encodes. `djxl` must always be reference `libjxl`. For `cjpegli`, the plugin runs `-h` and accepts the help only when it mentions both `compressed JPEG output file` and `--chroma_subsampling` (case-insensitive) and does not mention `JPEG XL` — this excludes the unrelated `cjpegli` shipped by libjxl 0.12.0, which encodes JPEG XL, not JPEG.
 
@@ -193,7 +227,7 @@ Metadata parsing is deliberately tolerant: malformed chunks or boxes are skipped
 ## Known Limitations
 
 - **External tools required for JXL/AVIF:** There is no pure-Go decoder or encoder for JPEG XL or AVIF in this plugin. `jixel-cli` is encoder-only, so JXL inputs still require `djxl` and `jxlinfo`. `cjpegli` is optional (JPEG encoding falls back to Go), encoder-only, and not needed for decoding.
-- **JPEG chroma subsampling:** The built-in Go encoder is always 4:2:0 baseline. With jpegli-redux `cjpegli`, subsampling follows its quality heuristic (4:4:4 at `-q 81` and above, 4:2:0 at `-q 80` and below) and output is progressive; there is no explicit subsampling setting, and `-q 100` is not lossless. Metadata is re-embedded by the plugin after `cjpegli` encodes.
+- **JPEG output** — Go always writes baseline 4:2:0. Sampling, progressive level and adaptive quantization apply only to jpegli pixel encoding. Neither encoder makes a lossless JPEG at quality 100.
 - **jpegli detection is help-based:** `cjpegli` has no `-V`/`--version` flag, so discovery probes `-h` and requires the jpegli-redux help phrases (`compressed JPEG output file` and `--chroma_subsampling`) while rejecting help that mentions `JPEG XL` (libjxl's unrelated `cjpegli`). A repackaged `cjpegli` whose help text was stripped or rewritten will not be recognised. Only the official jpegli-redux static Windows build is known to ship a working `cjpegli`; this integration was developed against jpegli-redux 0.2.0 sources, and the HTTP integration test exercises real encoding when the running plugin detects `cjpegli`.
 - **Non-sRGB AVIF without ICC:** Refused rather than saved with incorrect colors. Re-encode with an embedded ICC profile first.
 - **Monbooru prompt support:** Monbooru doesn't parse recipes from JXL/AVIF directly (or ComfyUI from JPEG); converting back to PNG/WebP with this plugin restores them.
@@ -217,7 +251,7 @@ monbooru plugin check .
 
 Run the Python runner from this repository. It overlays `tests/unit/` on the Go package. A plain `go test ./...` misses these tests. The suite covers conversion policy, pixels and metadata, AVIF parser bounds, child environments and output limits, settings changes during discovery, manifest actions and the popup.
 
-For real encoders, point `MONBOORU_CONVERTER_TOOLS` at a prepared directory with a JPEG XL encoder and `djxl`. Include both reference `cjxl` and Jixel for independent pixel and byte-identical JPEG reconstruction checks. Include `avifenc` and `avifdec` for the AVIF round trip and jpegli-redux `cjpegli` for the optional JPEG encoding test. Run the suite again with `GOFLAGS='-count=1 -v'` to see which cases ran. For a parser smoke test use `GOFLAGS='-run=^$ -fuzz=FuzzAVIFAnimated -fuzztime=5s'` with the same runner, substituting `FuzzAVIFParseIloc` or `FuzzReadAVIFMetadata` for the other targets.
+For real encoders, point `MONBOORU_CONVERTER_TOOLS` at a prepared directory and rerun with `GOFLAGS='-count=1 -v'`. Each family runs independently. Include reference `cjxl` and Jixel with `djxl` and `jxlinfo` for lossless pixels, metadata and byte-identical JPEG reconstruction at efforts 1, 7 and 10. Include `avifenc` and `avifdec` for both quality modes at automatic and boundary speeds. Use jpegli-redux `cjpegli` for JPEG frame, sampling and metadata checks. For a parser smoke test use `GOFLAGS='-run=^$ -fuzz=FuzzAVIFAnimated -fuzztime=5s'` with the same runner, substituting `FuzzAVIFParseIloc` or `FuzzReadAVIFMetadata` for the other targets.
 
 The HTTP integration test `tests/e2e/jpegli_e2e.py` requires the local `.dev` drivers, fixtures and a disposable development gallery. It checks Go JPEG output, then exercises real jpegli encoding if the running plugin reports it ready. Otherwise it verifies that forcing a missing encoder reports an error and leaves the source intact.
 

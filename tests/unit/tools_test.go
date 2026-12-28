@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -391,7 +393,7 @@ func TestPluginToolsRescan(t *testing.T) {
 	f.add(t, ref, "unrecognized")
 	f.add(t, dec, bannerReference)
 	p := &plugin{Plugin: &monplug.Plugin{}}
-	p.applySettings(monplug.Settings{"quality": float64(72), "tools_dir": t.TempDir()})
+	p.applySettings(monplug.Settings{"quality": float64(72), "tools_dir": t.TempDir(), "cjxl_effort": 1.0, "jixel_effort": 10.0, "avif_speed": "0", "jpegli_chroma_subsampling": "440", "jpegli_progressive_level": "0"})
 	if len(f.counts) != 0 || p.tools() != (Toolchain{}) {
 		t.Errorf("settings or tools() ran probes: %v", f.counts)
 	}
@@ -463,7 +465,12 @@ func localTools(t *testing.T) Toolchain {
 	if strings.TrimSpace(os.Getenv("MONBOORU_CONVERTER_TOOLS")) == "" {
 		t.Skip("MONBOORU_CONVERTER_TOOLS does not point to a tools folder")
 	}
-	tools := DiscoverTools()
+	return DiscoverTools()
+}
+
+func localJXLTools(t *testing.T) Toolchain {
+	t.Helper()
+	tools := localTools(t)
 	path, _ := tools.JXLEncoderPath(JXLEncoderAuto)
 	if path == "" || tools.DJXL == "" {
 		t.Skip("the folder of MONBOORU_CONVERTER_TOOLS has no JPEG XL encoder or no djxl")
@@ -507,11 +514,14 @@ func TestToolsDiscoverPreparedFolder(t *testing.T) {
 		if path, kind := tools.JXLEncoderPath(JXLEncoderAuto); path != tools.CJXL || kind != JXLEncoderLibJXL {
 			t.Errorf("auto encoder = %q (%s), want reference %q", path, kind, tools.CJXL)
 		}
-	} else if path, kind := tools.JXLEncoderPath(JXLEncoderAuto); path != tools.Jixel || kind != JXLEncoderJixel {
+	} else if path, kind := tools.JXLEncoderPath(JXLEncoderAuto); tools.Jixel != "" && (path != tools.Jixel || kind != JXLEncoderJixel) {
 		t.Errorf("auto encoder = %q (%s), want jixel-cli %q", path, kind, tools.Jixel)
 	}
-	if !tools.HasJXLFor(JXLEncoderAuto) {
-		t.Errorf("prepared toolchain %+v cannot convert JPEG XL", tools)
+	if (tools.CJXL != "" || tools.Jixel != "") && !tools.HasJXL() {
+		t.Errorf("incomplete prepared JXL toolchain %+v", tools)
+	}
+	if tools == (Toolchain{}) {
+		t.Fatal("no prepared tools detected")
 	}
 }
 
@@ -680,6 +690,42 @@ func TestJXLEncoderParse(t *testing.T) {
 }
 
 func TestEncoderArgs(t *testing.T) {
+	defaults := Converter{}
+	for _, speed := range []string{"0", "10"} {
+		c := Converter{Tuning: EncoderTuning{AVIFSpeed: speed, CJXLEffort: 2, JPEGliProgressiveLevel: "1"}}
+		want := []string{"-q", "90", "-y", "444", "--exif", "e", "--xmp", "x", "--icc", "i", "--speed", speed, "in", "out"}
+		if got := c.avifArgs("in", "out", 90, "e", "x", "i"); !reflect.DeepEqual(got, want) {
+			t.Errorf("lossy %q, want %q", got, want)
+		}
+		want = []string{"--lossless", "-y", "444", "--xmp", "x", "--speed", speed, "in", "out"}
+		if got := c.avifArgs("in", "out", 100, "", "x", ""); !reflect.DeepEqual(got, want) {
+			t.Errorf("lossless %q, want %q", got, want)
+		}
+	}
+	both := Toolchain{CJXL: "ref", Jixel: "jixel"}
+	for _, tc := range []struct {
+		tools           Toolchain
+		pref            JXLEncoder
+		pixel, lossless []string
+	}{
+		{both, JXLEncoderAuto, []string{"in", "out", "-q", "88", "-e", "1", "--container=1", "--compress_boxes=0", "--quiet", "-x", "exif=e"}, []string{"in", "out", "-e", "1", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"}},
+		{both, JXLEncoderLibJXL, []string{"in", "out", "-q", "88", "-e", "1", "--container=1", "--compress_boxes=0", "--quiet", "-x", "exif=e"}, []string{"in", "out", "-e", "1", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"}},
+		{both, JXLEncoderJixel, []string{"in", "out", "-q", "88", "-e", "10", "--quiet", "--exif", "e"}, []string{"in", "out", "-e", "10", "-j", "1", "--quiet"}},
+		{Toolchain{Jixel: "only"}, JXLEncoderAuto, []string{"in", "out", "-q", "88", "-e", "10", "--quiet", "--exif", "e"}, []string{"in", "out", "-e", "10", "-j", "1", "--quiet"}},
+	} {
+		p := &plugin{Plugin: &monplug.Plugin{}}
+		p.state.Store(&runtimeState{tc: tc.tools})
+		p.applySettings(monplug.Settings{"jxl_encoder": string(tc.pref), "cjxl_effort": 1.0, "jixel_effort": 10.0, "avif_speed": "0", "jpegli_progressive_level": "2"})
+		c, _ := p.converter()
+		_, kind := c.Tools.JXLEncoderPath(c.JXLEncoder)
+		if got := c.jxlArgs(kind, "in", "out", 88, "e", "", ""); !reflect.DeepEqual(got, tc.pixel) {
+			t.Errorf("%s pixel %q, want %q", tc.pref, got, tc.pixel)
+		}
+		if got := c.jxlLosslessJPEGArgs(kind, "in", "out"); !reflect.DeepEqual(got, tc.lossless) {
+			t.Errorf("%s JPEG %q, want %q", tc.pref, got, tc.lossless)
+		}
+	}
+
 	cases := []struct {
 		name string
 		got  []string
@@ -687,47 +733,47 @@ func TestEncoderArgs(t *testing.T) {
 	}{
 		{
 			"reference cjxl with metadata",
-			jxlArgs(JXLEncoderLibJXL, "in.png", "out.jxl", 90, "exif.bin", "xmp.bin", "icc.bin"),
+			defaults.jxlArgs(JXLEncoderLibJXL, "in.png", "out.jxl", 90, "exif.bin", "xmp.bin", "icc.bin"),
 			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--container=1", "--compress_boxes=0", "--quiet", "-x", "exif=exif.bin", "-x", "xmp=xmp.bin", "-x", "icc_pathname=icc.bin"},
 		},
 		{
 			"reference cjxl without metadata",
-			jxlArgs(JXLEncoderLibJXL, "in.png", "out.jxl", 100, "", "", ""),
+			defaults.jxlArgs(JXLEncoderLibJXL, "in.png", "out.jxl", 100, "", "", ""),
 			[]string{"in.png", "out.jxl", "-q", "100", "-e", "7", "--container=1", "--compress_boxes=0", "--quiet"},
 		},
 		{
 			"jixel-cli with metadata",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "exif.bin", "xmp.bin", "icc.bin"),
+			defaults.jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "exif.bin", "xmp.bin", "icc.bin"),
 			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet", "--exif", "exif.bin", "--xmp", "xmp.bin", "--icc-profile", "icc.bin"},
 		},
 		{
 			"jixel-cli without metadata",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", ""),
+			defaults.jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 90, "", "", ""),
 			[]string{"in.png", "out.jxl", "-q", "90", "-e", "7", "--quiet"},
 		},
 		{
 			"reference cjxl lossless JPEG",
-			jxlLosslessJPEGArgs(JXLEncoderLibJXL, "in.jpg", "out.jxl"),
+			defaults.jxlLosslessJPEGArgs(JXLEncoderLibJXL, "in.jpg", "out.jxl"),
 			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--container=1", "--compress_boxes=0", "--quiet"},
 		},
 		{
 			"jixel-cli lossless JPEG",
-			jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl"),
+			defaults.jxlLosslessJPEGArgs(JXLEncoderJixel, "in.jpg", "out.jxl"),
 			[]string{"in.jpg", "out.jxl", "-e", "7", "-j", "1", "--quiet"},
 		},
 		{
 			"avifenc lossy with metadata",
-			avifArgs("in.png", "out.avif", 90, "exif.bin", "xmp.bin", "icc.bin"),
+			defaults.avifArgs("in.png", "out.avif", 90, "exif.bin", "xmp.bin", "icc.bin"),
 			[]string{"-q", "90", "-y", "444", "--exif", "exif.bin", "--xmp", "xmp.bin", "--icc", "icc.bin", "in.png", "out.avif"},
 		},
 		{
 			"avifenc lossless without metadata",
-			avifArgs("in.png", "out.avif", 100, "", "", ""),
+			defaults.avifArgs("in.png", "out.avif", 100, "", "", ""),
 			[]string{"--lossless", "-y", "444", "in.png", "out.avif"},
 		},
 		{
 			"jixel-cli with XMP only",
-			jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 80, "", "xmp.bin", ""),
+			defaults.jxlArgs(JXLEncoderJixel, "in.png", "out.jxl", 80, "", "xmp.bin", ""),
 			[]string{"in.png", "out.jxl", "-q", "80", "-e", "7", "--quiet", "--xmp", "xmp.bin"},
 		},
 	}
@@ -745,30 +791,39 @@ func TestExternalAVIFRoundTrip(t *testing.T) {
 	if !tools.HasAVIF() {
 		t.Skip("prepared folder lacks AVIF tools")
 	}
-	c := &Converter{Tools: tools, TempDir: t.TempDir()}
 	icc, err := os.ReadFile(filepath.Join("tests", "unit", "testdata", "srgb.icc"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	meta := &Metadata{EXIF: SetEXIFUserComment(nil, "AVIF test"), ICC: icc, XMP: []byte("<xmpmeta>test</xmpmeta>")}
 	img := metaTestImage()
-	out, err := c.encodeExternal(context.Background(), FormatAVIF, img, 90, meta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if avifAnimated(out) {
-		t.Fatal("encoded still detected as animation")
-	}
-	back := ReadAVIFMetadata(out)
-	if !bytes.Equal(back.EXIF, meta.EXIF) || !bytes.Equal(back.XMP, meta.XMP) || !bytes.Equal(back.ICC, icc) {
-		t.Fatal("AVIF metadata changed")
-	}
-	decoded, _, err := c.decodeExternal(context.Background(), FormatAVIF, out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decoded.Bounds() != img.Bounds() {
-		t.Fatal("AVIF dimensions changed")
+	for _, speed := range []string{"auto", "0", "10"} {
+		for _, quality := range []int{90, 100} {
+			t.Run(fmt.Sprintf("speed-%s/q%d", speed, quality), func(t *testing.T) {
+				c := &Converter{Tools: tools, TempDir: t.TempDir(), Tuning: ConfigFromSettings(monplug.Settings{"avif_speed": speed}).Tuning}
+				if speed != "auto" {
+					c.Options.AVIFJobs = 2
+				}
+				out, err := c.encodeExternal(context.Background(), FormatAVIF, img, quality, meta)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if avifAnimated(out) {
+					t.Fatal("encoded still detected as animation")
+				}
+				back := ReadAVIFMetadata(out)
+				if !bytes.Equal(back.EXIF, meta.EXIF) || !bytes.Equal(back.XMP, meta.XMP) || !bytes.Equal(back.ICC, icc) {
+					t.Fatal("AVIF metadata changed")
+				}
+				decoded, _, err := c.decodeExternal(context.Background(), FormatAVIF, out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if decoded.Bounds() != img.Bounds() {
+					t.Fatal("AVIF dimensions changed")
+				}
+			})
+		}
 	}
 }
 
@@ -776,7 +831,7 @@ func TestExternalAVIFRoundTrip(t *testing.T) {
 // transcode and reconstruction with every JPEG XL encoder of the prepared tools
 // folder. It needs MONBOORU_CONVERTER_TOOLS to point at that folder.
 func TestExternalLosslessJPEGTranscode(t *testing.T) {
-	tools := localTools(t)
+	tools := localJXLTools(t)
 	var encoders []JXLEncoder
 	if tools.CJXL != "" {
 		encoders = append(encoders, JXLEncoderLibJXL)
@@ -808,40 +863,45 @@ func TestExternalLosslessJPEGTranscode(t *testing.T) {
 	}
 
 	for _, enc := range encoders {
-		t.Run(enc.Label(), func(t *testing.T) {
-			c := &Converter{Tools: tools, JXLEncoder: enc, TempDir: t.TempDir()}
-			jxl, err := c.transcodeJPEGToJXL(context.Background(), originalJPEG)
-			if err != nil {
-				t.Fatalf("transcodeJPEGToJXL: %v", err)
-			}
-			if got, ok := DetectFormat(jxl); !ok || got != FormatJXL {
-				t.Fatalf("DetectFormat = %q, %v, want jxl", got, ok)
-			}
-			if !jxlHasJPEGReconstruction(jxl) {
-				t.Fatal("transcoded JXL has no JPEG reconstruction data")
-			}
-			back := ReadJXLMetadata(jxl)
-			if !bytes.Equal(back.EXIF, exif) {
-				t.Errorf("EXIF round-trip mismatch: got %d bytes, want %d", len(back.EXIF), len(exif))
-			}
-			if !bytes.Equal(back.XMP, xmp) {
-				t.Errorf("XMP round-trip mismatch: got %q, want %q", back.XMP, xmp)
-			}
+		for _, effort := range []int{1, 7, 10} {
+			t.Run(fmt.Sprintf("%s/effort-%d", enc.Label(), effort), func(t *testing.T) {
+				c := &Converter{Tools: tools, JXLEncoder: enc, TempDir: t.TempDir(), Tuning: EncoderTuning{CJXLEffort: effort, JixelEffort: effort}}
+				if effort != 7 {
+					c.Options = EncoderOptions{CJXLThreads: 2, JixelThreads: 2}
+				}
+				jxl, err := c.transcodeJPEGToJXL(context.Background(), originalJPEG)
+				if err != nil {
+					t.Fatalf("transcodeJPEGToJXL: %v", err)
+				}
+				if got, ok := DetectFormat(jxl); !ok || got != FormatJXL {
+					t.Fatalf("DetectFormat = %q, %v, want jxl", got, ok)
+				}
+				if !jxlHasJPEGReconstruction(jxl) {
+					t.Fatal("transcoded JXL has no JPEG reconstruction data")
+				}
+				back := ReadJXLMetadata(jxl)
+				if !bytes.Equal(back.EXIF, exif) {
+					t.Errorf("EXIF round-trip mismatch: got %d bytes, want %d", len(back.EXIF), len(exif))
+				}
+				if !bytes.Equal(back.XMP, xmp) {
+					t.Errorf("XMP round-trip mismatch: got %q, want %q", back.XMP, xmp)
+				}
 
-			reconstructed, w, h, err := c.reconstructJPEGFromJXL(context.Background(), jxl)
-			if err != nil {
-				t.Fatalf("reconstructJPEGFromJXL: %v", err)
-			}
-			if got, ok := DetectFormat(reconstructed); !ok || got != FormatJPEG {
-				t.Fatalf("reconstructed DetectFormat = %q, %v, want jpeg", got, ok)
-			}
-			if !bytes.Equal(originalJPEG, reconstructed) {
-				t.Errorf("reconstructed JPEG differs from original: got %d bytes, want %d", len(reconstructed), len(originalJPEG))
-			}
-			if w != 8 || h != 6 {
-				t.Errorf("reconstructed dimensions = %dx%d, want 8x6", w, h)
-			}
-		})
+				reconstructed, w, h, err := c.reconstructJPEGFromJXL(context.Background(), jxl)
+				if err != nil {
+					t.Fatalf("reconstructJPEGFromJXL: %v", err)
+				}
+				if got, ok := DetectFormat(reconstructed); !ok || got != FormatJPEG {
+					t.Fatalf("reconstructed DetectFormat = %q, %v, want jpeg", got, ok)
+				}
+				if !bytes.Equal(originalJPEG, reconstructed) {
+					t.Errorf("reconstructed JPEG differs from original: got %d bytes, want %d", len(reconstructed), len(originalJPEG))
+				}
+				if w != 8 || h != 6 {
+					t.Errorf("reconstructed dimensions = %dx%d, want 8x6", w, h)
+				}
+			})
+		}
 	}
 
 	// A normal PNG -> JXL encode carries no JPEG reconstruction data.
@@ -863,7 +923,7 @@ func TestExternalLosslessJPEGTranscode(t *testing.T) {
 // prepared tools folder against djxl, checking metadata and lossless pixels at
 // quality 100. It needs MONBOORU_CONVERTER_TOOLS to point at that folder.
 func TestExternalJXLEncodeRoundTrip(t *testing.T) {
-	tools := localTools(t)
+	tools := localJXLTools(t)
 	var encoders []JXLEncoder
 	if tools.CJXL != "" {
 		encoders = append(encoders, JXLEncoderLibJXL)
@@ -882,42 +942,47 @@ func TestExternalJXLEncodeRoundTrip(t *testing.T) {
 	img := metaTestImage()
 
 	for _, enc := range encoders {
-		t.Run(enc.Label(), func(t *testing.T) {
-			c := &Converter{Tools: tools, JXLEncoder: enc, TempDir: t.TempDir()}
-			meta := &Metadata{EXIF: exif, ICC: icc, XMP: xmp}
-			out, err := c.encodeExternal(context.Background(), FormatJXL, img, 100, meta)
-			if err != nil {
-				t.Fatalf("encodeExternal: %v", err)
-			}
-			if got, ok := DetectFormat(out); !ok || got != FormatJXL {
-				t.Fatalf("DetectFormat = %q, %v, want jxl", got, ok)
-			}
-			back := ReadJXLMetadata(out)
-			if !bytes.Equal(back.EXIF, exif) {
-				t.Errorf("EXIF round-trip mismatch: got %d bytes, want %d", len(back.EXIF), len(exif))
-			}
-			if !bytes.Equal(back.XMP, xmp) {
-				t.Errorf("XMP round-trip mismatch: got %q, want %q", back.XMP, xmp)
-			}
+		for _, effort := range []int{1, 7, 10} {
+			t.Run(fmt.Sprintf("%s/effort-%d", enc.Label(), effort), func(t *testing.T) {
+				c := &Converter{Tools: tools, JXLEncoder: enc, TempDir: t.TempDir(), Tuning: EncoderTuning{CJXLEffort: effort, JixelEffort: effort}}
+				if effort != 7 {
+					c.Options = EncoderOptions{CJXLThreads: 2, JixelThreads: 2}
+				}
+				meta := &Metadata{EXIF: exif, ICC: icc, XMP: xmp}
+				out, err := c.encodeExternal(context.Background(), FormatJXL, img, 100, meta)
+				if err != nil {
+					t.Fatalf("encodeExternal: %v", err)
+				}
+				if got, ok := DetectFormat(out); !ok || got != FormatJXL {
+					t.Fatalf("DetectFormat = %q, %v, want jxl", got, ok)
+				}
+				back := ReadJXLMetadata(out)
+				if !bytes.Equal(back.EXIF, exif) {
+					t.Errorf("EXIF round-trip mismatch: got %d bytes, want %d", len(back.EXIF), len(exif))
+				}
+				if !bytes.Equal(back.XMP, xmp) {
+					t.Errorf("XMP round-trip mismatch: got %q, want %q", back.XMP, xmp)
+				}
 
-			decoded, gotICC, err := c.decodeExternal(context.Background(), FormatJXL, out)
-			if err != nil {
-				t.Fatalf("decodeExternal: %v", err)
-			}
-			if !bytes.Equal(gotICC, icc) {
-				t.Errorf("ICC round-trip mismatch: got %d bytes, want %d", len(gotICC), len(icc))
-			}
-			b := img.Bounds()
-			for y := b.Min.Y; y < b.Max.Y; y++ {
-				for x := b.Min.X; x < b.Max.X; x++ {
-					want := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
-					got := color.NRGBAModel.Convert(decoded.At(x, y)).(color.NRGBA)
-					if want != got {
-						t.Fatalf("pixel (%d,%d) = %+v, want %+v (quality 100 should be lossless)", x, y, got, want)
+				decoded, gotICC, err := c.decodeExternal(context.Background(), FormatJXL, out)
+				if err != nil {
+					t.Fatalf("decodeExternal: %v", err)
+				}
+				if !bytes.Equal(gotICC, icc) {
+					t.Errorf("ICC round-trip mismatch: got %d bytes, want %d", len(gotICC), len(icc))
+				}
+				b := img.Bounds()
+				for y := b.Min.Y; y < b.Max.Y; y++ {
+					for x := b.Min.X; x < b.Max.X; x++ {
+						want := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+						got := color.NRGBAModel.Convert(decoded.At(x, y)).(color.NRGBA)
+						if want != got {
+							t.Fatalf("pixel (%d,%d) = %+v, want %+v (quality 100 should be lossless)", x, y, got, want)
+						}
 					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -997,7 +1062,10 @@ func TestSettingsDuringRescan(t *testing.T) {
 		t.Fatal("rescan skipped new tool")
 	}
 	saved := make(chan struct{})
-	go func() { defer close(saved); p.applySettings(monplug.Settings{"quality": float64(71)}) }()
+	go func() {
+		defer close(saved)
+		p.applySettings(monplug.Settings{"quality": float64(71), "avif_speed": "0"})
+	}()
 	select {
 	case <-saved:
 	case <-time.After(3 * time.Second):
@@ -1006,7 +1074,7 @@ func TestSettingsDuringRescan(t *testing.T) {
 	close(release)
 	<-done
 	<-saved
-	if p.config().Quality != 71 || p.tools().AVIFDec != path {
+	if p.config().Quality != 71 || p.config().Tuning.AVIFSpeed != "0" || f.counts[path] != 1 || p.tools().AVIFDec != path {
 		t.Fatalf("lost update: %+v", p.state.Load())
 	}
 }
@@ -1034,17 +1102,50 @@ func TestExternalJPEGliEncode(t *testing.T) {
 	if !tools.HasJPEGLI() {
 		t.Skip("prepared folder lacks jpegli-redux cjpegli")
 	}
-	c := &Converter{Tools: tools, TempDir: t.TempDir(), JPEGEncoder: JpegEncoderJPEGLI}
 	img := jpegliTestImage()
-	data, _, err := c.encodeJPEG(context.Background(), img, 90, &Metadata{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := DecodePixels(FormatJPEG, data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decoded.Bounds() != img.Bounds() {
-		t.Fatal("jpegli changed dimensions")
+	meta := ReadJPEGMetadata(losslessRoundTripJPEG(t))
+	meta.IPTC = []byte("8BIM test")
+	for _, tc := range []struct {
+		quality           int
+		chroma, level, aq string
+		sampling, sof     byte
+	}{
+		{80, "auto", "auto", "", 0x22, 0xc2}, {81, "auto", "auto", "", 0x11, 0xc2}, {100, "auto", "auto", "", 0x11, 0xc2},
+		{50, "444", "0", "0", 0x11, 0xc0}, {90, "440", "1", "1", 0x12, 0xc2}, {90, "422", "2", "2", 0x21, 0xc2}, {100, "420", "0", "", 0x22, 0xc0},
+	} {
+		t.Run(fmt.Sprintf("q%d/%s/p%s/aq%s", tc.quality, tc.chroma, tc.level, tc.aq), func(t *testing.T) {
+			cfg := ConfigFromSettings(monplug.Settings{"jpegli_chroma_subsampling": tc.chroma, "jpegli_progressive_level": tc.level})
+			c := &Converter{Tools: tools, TempDir: t.TempDir(), JPEGEncoder: JpegEncoderJPEGLI, Tuning: cfg.Tuning, Options: EncoderOptions{JPEGliAQMode: tc.aq}}
+			data, warnings, err := c.encodeJPEG(t.Context(), img, tc.quality, meta)
+			if err != nil || len(warnings) > 0 {
+				t.Fatalf("jpegli: %v %v", err, warnings)
+			}
+			decoded, err := DecodePixels(FormatJPEG, data)
+			if err != nil || decoded.Bounds() != img.Bounds() {
+				t.Fatalf("invalid JPEG or dimensions: %v", err)
+			}
+			back := ReadJPEGMetadata(data)
+			for _, pair := range [][2][]byte{{back.EXIF, meta.EXIF}, {back.XMP, meta.XMP}, {back.ICC, meta.ICC}, {back.IPTC, meta.IPTC}} {
+				if !bytes.Equal(pair[0], pair[1]) || bytes.Count(data, pair[1]) != 1 {
+					t.Fatal("metadata missing, changed or duplicated")
+				}
+			}
+			// Read SOF before the first scan, skipping APP payloads by segment length.
+			for pos := 2; pos+4 <= len(data) && data[pos] == 0xff; {
+				marker := data[pos+1]
+				size := int(binary.BigEndian.Uint16(data[pos+2:]))
+				if size < 2 || pos+2+size > len(data) || marker == 0xda {
+					break
+				}
+				if marker == 0xc0 || marker == 0xc1 || marker == 0xc2 {
+					if size != 17 || data[pos+9] != 3 || data[pos+10] != 1 || marker != tc.sof || data[pos+11] != tc.sampling {
+						t.Fatalf("SOF %x, want marker %x and Y sampling %x", data[pos:pos+2+size], tc.sof, tc.sampling)
+					}
+					return
+				}
+				pos += 2 + size
+			}
+			t.Fatal("missing JPEG frame header")
+		})
 	}
 }

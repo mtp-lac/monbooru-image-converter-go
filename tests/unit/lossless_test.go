@@ -274,14 +274,20 @@ func newTestConverter(t *testing.T, tools Toolchain, disableLossless bool) (*Con
 	}, f
 }
 
+func localJXLConversionTools(t *testing.T) Toolchain {
+	t.Helper()
+	tools := localJXLTools(t)
+	if tools.JXLInfo == "" {
+		t.Skip("no jxlinfo")
+	}
+	return tools
+}
+
 // TestConvertLosslessJPEGRoundTrip drives Convert end to end through a fake
 // Monbooru server: JPEG -> JXL losslessly, then JXL -> JPEG restores the exact
 // original bytes.
 func TestConvertLosslessJPEGRoundTrip(t *testing.T) {
-	tools := localTools(t)
-	if tools.DJXL == "" || (tools.CJXL == "" && tools.Jixel == "") {
-		t.Skip("no JXL encoder or djxl")
-	}
+	tools := localJXLConversionTools(t)
 	original := losslessRoundTripJPEG(t)
 
 	c, f := newTestConverter(t, tools, false)
@@ -317,6 +323,10 @@ func TestConvertLosslessJPEGRoundTrip(t *testing.T) {
 	f.mu.Lock()
 	f.file = jxl
 	f.mu.Unlock()
+	// Reconstruction must bypass even a forced, missing pixel encoder.
+	c.JPEGEncoder = JpegEncoderJPEGLI
+	c.Tools.JPEGLI = ""
+	c.Tuning.JPEGliProgressiveLevel = "0"
 	res, err = c.Convert(context.Background(), ConvertRequest{
 		Gallery: "g",
 		ImageID: 1,
@@ -344,10 +354,7 @@ func TestConvertLosslessJPEGRoundTrip(t *testing.T) {
 // TestConvertLosslessDisabled checks that disabling lossless JPEG re-encodes
 // pixels (quality applies, no jbrd box on JPEG -> JXL).
 func TestConvertLosslessDisabled(t *testing.T) {
-	tools := localTools(t)
-	if tools.DJXL == "" || (tools.CJXL == "" && tools.Jixel == "") {
-		t.Skip("no JXL encoder or djxl")
-	}
+	tools := localJXLConversionTools(t)
 	original := losslessRoundTripJPEG(t)
 
 	c, f := newTestConverter(t, tools, true)
@@ -444,10 +451,7 @@ func TestConvertLosslessDisabled(t *testing.T) {
 // TestConvertLosslessJPEGFallback checks that a JPEG the encoder cannot
 // transcode (CMYK) falls back to the pixel path with the fallback warning.
 func TestConvertLosslessJPEGFallback(t *testing.T) {
-	tools := localTools(t)
-	if tools.DJXL == "" || (tools.CJXL == "" && tools.Jixel == "") {
-		t.Skip("no JXL encoder or djxl")
-	}
+	tools := localJXLTools(t)
 	cmyk := losslessCMYKJPEG(t)
 	// A CMYK ICC profile makes the pixel path add its own drop warning, so the
 	// lossless fallback warning must still come first for task summaries.
@@ -496,10 +500,7 @@ func TestConvertLosslessJPEGFallback(t *testing.T) {
 // TestConvertLosslessReconstructionFallback checks that a JXL with a corrupt
 // jbrd box falls back to the pixel path with the reconstruction warning.
 func TestConvertLosslessReconstructionFallback(t *testing.T) {
-	tools := localTools(t)
-	if tools.DJXL == "" || (tools.CJXL == "" && tools.Jixel == "") {
-		t.Skip("no JXL encoder or djxl")
-	}
+	tools := localJXLConversionTools(t)
 	original := losslessRoundTripJPEG(t)
 	c, f := newTestConverter(t, tools, false)
 	jxl, err := c.transcodeJPEGToJXL(context.Background(), original)
@@ -632,7 +633,8 @@ func TestPluginConverterLosslessWiring(t *testing.T) {
 	for _, lossless := range []bool{true, false} {
 		p := &plugin{Plugin: monplug.New()}
 		p.state.Store(&runtimeState{cfg: Config{LosslessJPEG: lossless}})
-		if got := p.converter().DisableLosslessJPEG; got == lossless {
+		c, _ := p.converter()
+		if got := c.DisableLosslessJPEG; got == lossless {
 			t.Errorf("LosslessJPEG=%v -> DisableLosslessJPEG=%v, want %v", lossless, got, !lossless)
 		}
 	}
@@ -641,10 +643,7 @@ func TestPluginConverterLosslessWiring(t *testing.T) {
 // TestConvertLosslessResizeUsesPixelPath checks that a resize request bypasses
 // both lossless directions and re-encodes pixels at the requested size.
 func TestConvertLosslessResizeUsesPixelPath(t *testing.T) {
-	tools := localTools(t)
-	if tools.DJXL == "" || (tools.CJXL == "" && tools.Jixel == "") {
-		t.Skip("no JXL encoder or djxl")
-	}
+	tools := localJXLConversionTools(t)
 	original := losslessRoundTripJPEG(t)
 	c, f := newTestConverter(t, tools, false)
 	f.mu.Lock()
@@ -697,10 +696,7 @@ func TestConvertLosslessResizeUsesPixelPath(t *testing.T) {
 // TestConvertLosslessReconstructionPixelLimitSkip checks that the JXL->JPEG
 // lossless path enforces the pixel limit on the reconstructed dimensions.
 func TestConvertLosslessReconstructionPixelLimitSkip(t *testing.T) {
-	tools := localTools(t)
-	if tools.DJXL == "" || (tools.CJXL == "" && tools.Jixel == "") {
-		t.Skip("no JXL encoder or djxl")
-	}
+	tools := localJXLConversionTools(t)
 	original := losslessTestJPEG(t, 1200, 1000)
 	c, f := newTestConverter(t, tools, false)
 	jxl, err := c.transcodeJPEGToJXL(context.Background(), original)
